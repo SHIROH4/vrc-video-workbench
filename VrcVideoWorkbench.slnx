@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VrcWorkbench.App/VrcWorkbench.App.csproj" />
+    <Project Path="src/VrcWorkbench.Application/VrcWorkbench.Application.csproj" />
+    <Project Path="src/VrcWorkbench.Domain/VrcWorkbench.Domain.csproj" />
+    <Project Path="src/VrcWorkbench.Infrastructure/VrcWorkbench.Infrastructure.csproj" />
+    <Project Path="src/VrcWorkbench.Media/VrcWorkbench.Media.csproj" />
+    <Project Path="src/VrcWorkbench.Storage.Abstractions/VrcWorkbench.Storage.Abstractions.csproj" />
+    <Project Path="src/VrcWorkbench.Storage.TencentCos/VrcWorkbench.Storage.TencentCos.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VrcWorkbench.Domain.Tests/VrcWorkbench.Domain.Tests.csproj" />
+    <Project Path="tests/VrcWorkbench.Application.Tests/VrcWorkbench.Application.Tests.csproj" />
+    <Project Path="tests/VrcWorkbench.Media.Tests/VrcWorkbench.Media.Tests.csproj" />
+    <Project Path="tests/VrcWorkbench.Storage.Tests/VrcWorkbench.Storage.Tests.csproj" />
+  </Folder>
+</Solution>

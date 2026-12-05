@@ -1,0 +1,79 @@
+# 开发步骤（Step Plan）
+
+首发范围：Windows x64、C#/.NET、Avalonia、用户自带腾讯云 COS 凭据、首次运行下载媒体工具。
+
+## Step 0 — 仓库基线
+
+- 建 solution、项目骨架、`global.json`、中央包版本、`.editorconfig`、Nullable 和 analyzers。
+- 添加 README、架构文档、许可证决策占位、贡献指南、安全政策、Issue/PR 模板。
+- Actions 配置 Windows 构建、格式检查、静态分析、单测；`main` 分支保护，功能通过短期分支与 PR 合并。
+- 验收：干净 runner 可重复 restore/build/test；无秘密进入 Git。
+
+## Step 1 — Domain / Application
+
+- 定义 MediaSource、MediaAsset、TranscodeProfile、UploadTarget、UploadJob 和状态不变量。
+- 实现状态机、队列抽象、进度事件、取消与重试语义。
+- 用 fake resolver、processor、storage 覆盖成功、失败、取消、重试和非法迁移。
+
+## Step 2 — 持久化与凭据
+
+- SQLite 版本化迁移；保存任务、非秘密偏好和缓存索引。
+- 实现 Windows Credential Manager 的 `ICredentialStore`。
+- 定义重启恢复和下载/转码临时文件生命周期；密钥不得写 SQLite。
+
+## Step 3 — Avalonia 工作台
+
+- 建导航、白色简约主题、上传输入区、队列列表、任务详情、媒体库和设置页。
+- 接入文件选择/拖放和粘贴 URL；ViewModel 不引用 COS/FFmpeg SDK。
+- 验收键盘可用、缩放可读、长任务不阻塞 UI。
+
+## Step 4 — 首次获取工具与进程宿主
+
+- 工具清单记录名称、版本、下载源、SHA-256、许可证与 Windows 架构。
+- 首次运行说明用途/许可证并取得用户同意，再下载 yt-dlp、FFmpeg/FFprobe。
+- 校验通过后原子安装至应用数据目录；失败保留旧版本。设置页显示版本并提供手动更新/诊断。
+- 统一进程宿主：ArgumentList、安全环境变量、异步读取输出、取消、超时、退出码和脱敏日志。
+
+## Step 5 — 本地视频探测和转码
+
+- FFprobe 读取容器、编码、分辨率、帧率、音轨；实现兼容性判断。
+- 默认 MP4/H.264/AAC、yuv420p、faststart、CRF 20、medium；兼容输入跳过转码。
+- 解析转码进度，支持取消与临时文件清理；任何操作不覆盖源文件。
+- 用多种编码、无音轨、可变帧率和超长样本验证行为与质量/体积/耗时。
+
+## Step 6 — 在线解析与下载
+
+- 实现 `YtDlpMediaResolver`：校验 URL、提取元信息、预览、1080p 上限、720p/1080p/来源最高选择。
+- 下载并发默认 2，支持设置 1–4；错误映射为登录、地区、格式、平台变化等可行动提示。
+- 更新和诊断不泄露 Cookie/签名参数；不得绕过平台限制。
+
+## Step 7 — COS 上传和管理
+
+- BYOK 表单写 Windows Credential Manager；Bucket/Region 等非秘密设置写配置。
+- 实现凭据验证、流式/分块上传、进度、限流重试、对象列表、签名链接、删除。
+- 使用 mock 和专用测试桶验证；日志/诊断输出不包含秘密。
+
+## Step 8 — 端到端可靠性
+
+- 串联本地和在线来源全流程，完成恢复、重试、取消、结果复制/打开和缓存清理。
+- 验证断网、重启、磁盘不足、COS 限流、大文件和大量排队任务。
+- 默认并发 1 个转码 + 2 个网络任务；以样本机器测量后记录调参 ADR。
+
+## Step 9 — Windows 打包与安全审查
+
+- 生成签名安装包和 portable ZIP；.NET self-contained。
+- Actions 产出安装包、SHA-256、SBOM、第三方许可证、变更日志。
+- 测试干净 Windows 安装/卸载、升级/回滚、首次工具下载及校验失败场景。
+- 验收：未安装 .NET、FFmpeg、yt-dlp 的系统可完成第一个任务；无密钥打包。
+
+## Step 10 — Preview 与 Stable
+
+- 发布 preview channel，按 Issue 分类收集用户主动提供的脱敏诊断。
+- 解决崩溃、数据丢失、安全和安装阻断问题后冻结功能并发布稳定版。
+- 发布页提供支持范围、已知限制、工具版本和升级/卸载说明。
+
+## 分支与版本
+
+- `main` 保持可构建；`feat/<topic>`、`fix/<topic>` 经 PR 合并，CI 必须通过。
+- 使用 SemVer，预览版本 `-preview.N`；`vX.Y.Z` tag 驱动 release。
+- 架构决定新增 `docs/adr/NNNN-title.md`，禁止无记录地改变接口边界。
