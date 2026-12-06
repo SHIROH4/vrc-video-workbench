@@ -35,16 +35,20 @@
 
       <Grid Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="18">
         <Border Padding="20" CornerRadius="14" Background="#F8F8F6" BorderBrush="#ECEDE9" BorderThickness="1">
-          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
+          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10">
             <StackPanel Spacing="4">
               <TextBlock Text="添加视频来源" FontSize="15" FontWeight="SemiBold" Foreground="#20211F" />
               <TextBlock Text="拖入本地视频，或粘贴在线视频链接" FontSize="11" Foreground="#858780" />
             </StackPanel>
-            <Border Grid.Column="1" Grid.RowSpan="3" Padding="10,6" CornerRadius="7" Background="#ECEDE9" VerticalAlignment="Center">
-              <TextBlock Text="最高 1080p" FontSize="11" Foreground="#555750" />
+            <Border Grid.Column="1" Grid.RowSpan="4" Padding="10,6" CornerRadius="7" Background="#ECEDE9" VerticalAlignment="Center">
+              <TextBlock Text="在线视频" FontSize="11" Foreground="#555750" />
             </Border>
-          <TextBox Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding SourceUrl, Mode=TwoWay}" PlaceholderText="粘贴 Bilibili、抖音或其他视频链接" Height="40" CornerRadius="8" />
-            <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
+            <TextBox Grid.Row="1" Text="{Binding SourceUrl, Mode=TwoWay}" PlaceholderText="粘贴 Bilibili、抖音或其他视频链接" Height="40" CornerRadius="8" />
+            <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <TextBlock Text="画质" FontSize="11" Foreground="#666861" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding QualityOptions}" SelectedItem="{Binding SelectedQuality}" MinWidth="112" Height="32" />
+            </StackPanel>
+            <Grid Grid.Row="3" ColumnDefinitions="*,Auto">
               <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#858780" VerticalAlignment="Center" />
               <Button Grid.Column="1" Content="加入队列" Command="{Binding AddUrlCommand}" Padding="14,8" CornerRadius="8" Background="#E9EAE6" Foreground="#292A27" />
             </Grid>
@@ -118,8 +122,14 @@
             </StackPanel>
             <Border Height="1" Background="#ECEDE9" />
             <StackPanel Spacing="5">
-              <TextBlock Text="媒体质量上限" FontSize="12" Foreground="#555750" />
-              <TextBlock Text="1080p（推荐）" FontSize="12" Foreground="#20211F" />
+              <TextBlock Text="默认在线视频画质" FontSize="12" Foreground="#555750" />
+              <ComboBox ItemsSource="{Binding QualityOptions}" SelectedItem="{Binding SelectedQuality}" HorizontalAlignment="Left" MinWidth="150" />
+              <TextBlock Text="720p / 1080p / 来源最高" FontSize="10" Foreground="#858780" />
+            </StackPanel>
+            <StackPanel Spacing="5">
+              <TextBlock Text="最大并发下载数" FontSize="12" Foreground="#555750" />
+              <ComboBox ItemsSource="{Binding DownloadConcurrencyOptions}" SelectedItem="{Binding MaxConcurrentDownloads}" HorizontalAlignment="Left" MinWidth="96" />
+              <TextBlock Text="默认 2 个，可设置为 1–4 个" FontSize="10" Foreground="#858780" />
             </StackPanel>
             <StackPanel Spacing="5">
               <TextBlock Text="默认转码" FontSize="12" Foreground="#555750" />

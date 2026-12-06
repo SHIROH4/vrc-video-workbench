@@ -13,18 +13,30 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly IMediaToolInstaller _toolInstaller;
     private readonly MediaToolReleaseCatalog _releaseCatalog;
     private readonly IMediaProcessor _mediaProcessor;
+    private readonly IMediaResolver _mediaResolver;
+    private readonly IUserPreferencesStore _preferencesStore;
     private readonly Func<MediaToolManifest, Task<bool>> _licenseConsent;
     private CancellationTokenSource? _toolOperationCancellation;
     private readonly Dictionary<VideoTaskItem, CancellationTokenSource> _localTaskCancellations = [];
     private readonly SemaphoreSlim _transcodeGate = new(1, 1);
     private readonly SemaphoreSlim _probeGate = new(2, 2);
+    private readonly DynamicConcurrencyLimiter _downloadGate;
+    private readonly string _downloadsRoot;
 
     public MainWindowViewModel(IMediaToolInstaller toolInstaller, MediaToolReleaseCatalog releaseCatalog,
-        IMediaProcessor mediaProcessor, Func<MediaToolManifest, Task<bool>> licenseConsent)
+        IMediaProcessor mediaProcessor, IMediaResolver mediaResolver, IUserPreferencesStore preferencesStore,
+        string downloadsRoot, Func<MediaToolManifest, Task<bool>> licenseConsent)
     {
         _toolInstaller = toolInstaller;
         _releaseCatalog = releaseCatalog;
         _mediaProcessor = mediaProcessor;
+        _mediaResolver = mediaResolver;
+        _preferencesStore = preferencesStore;
+        _downloadsRoot = downloadsRoot;
+        var preferences = preferencesStore.Load().EnsureValid();
+        _downloadGate = new DynamicConcurrencyLimiter(preferences.MaxConcurrentDownloads);
+        _selectedQuality = QualityFor(preferences.Quality);
+        _maxConcurrentDownloads = preferences.MaxConcurrentDownloads.ToString();
         _licenseConsent = licenseConsent;
         Tools.Add(new("yt-dlp", "视频解析组件", "正在读取本机状态"));
         Tools.Add(new("ffmpeg", "媒体处理组件", "正在读取本机状态"));
@@ -37,10 +49,14 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private VideoTaskItem? _selectedTask;
     [ObservableProperty] private bool _isUpdatingTools;
     [ObservableProperty] private string _toolDiagnostics = "工具状态尚未检查";
+    [ObservableProperty] private string _selectedQuality = "1080p";
+    [ObservableProperty] private string _maxConcurrentDownloads = "2";
 
     public ObservableCollection<VideoTaskItem> Tasks { get; } = [];
     public ObservableCollection<VideoTaskItem> Library { get; } = [];
     public ObservableCollection<MediaToolItem> Tools { get; } = [];
+    public IReadOnlyList<string> QualityOptions { get; } = ["720p", "1080p", "来源最高"];
+    public IReadOnlyList<string> DownloadConcurrencyOptions { get; } = ["1", "2", "3", "4"];
     public string TaskCount => $"{Tasks.Count} 项任务";
     public bool HasTasks => Tasks.Count > 0;
     public bool IsTasksSection => CurrentSection == "任务队列";
@@ -52,6 +68,15 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsTasksSection));
         OnPropertyChanged(nameof(IsLibrarySection));
         OnPropertyChanged(nameof(IsSettingsSection));
+    }
+
+    partial void OnSelectedQualityChanged(string value) => SavePreferences();
+
+    partial void OnMaxConcurrentDownloadsChanged(string value)
+    {
+        if (!int.TryParse(value, out var limit) || limit is < 1 or > 4) return;
+        _downloadGate.Limit = limit;
+        SavePreferences();
     }
 
     public void AddFiles(IEnumerable<string> paths)
@@ -77,12 +102,23 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var task = new VideoTaskItem(uri.Host, uri.AbsoluteUri, "在线视频", "等待中", "解析将在后续步骤接入");
+        MediaSource source;
+        try { source = MediaSource.FromHttpUrl(uri.AbsoluteUri); }
+        catch (ArgumentException)
+        {
+            StatusMessage = "链接格式无效，请移除链接中的用户名或密码";
+            return;
+        }
+        var task = new VideoTaskItem(uri.Host, source.Value, "在线视频", "等待中", "等待解析")
+        {
+            Quality = ParseQuality(SelectedQuality)
+        };
         Tasks.Insert(0, task);
         SelectedTask ??= task;
         SourceUrl = string.Empty;
         StatusMessage = "链接已加入任务队列";
         RefreshCounters();
+        _ = ProcessOnlineFileAsync(task);
     }
 
     [RelayCommand]
@@ -112,9 +148,102 @@ public partial class MainWindowViewModel : ObservableObject
             _ = ProcessLocalFileAsync(SelectedTask);
             return;
         }
+        if (SelectedTask.SourceType == "在线视频")
+        {
+            SelectedTask.State = "等待中";
+            SelectedTask.Detail = "已重新加入下载队列";
+            _ = ProcessOnlineFileAsync(SelectedTask);
+            return;
+        }
         SelectedTask.State = "等待中";
         SelectedTask.Detail = "已重新加入队列";
         StatusMessage = "任务已重新排队";
+    }
+
+    private async Task ProcessOnlineFileAsync(VideoTaskItem task)
+    {
+        if (_localTaskCancellations.ContainsKey(task)) return;
+        var operation = new CancellationTokenSource();
+        _localTaskCancellations.Add(task, operation);
+        task.State = "等待下载资源";
+        task.Detail = "等待可用的下载并发槽位";
+        task.ProgressPercent = 0;
+        task.IsProcessing = true;
+        try
+        {
+            using var lease = await _downloadGate.AcquireAsync(operation.Token).ConfigureAwait(true);
+            task.State = "解析中";
+            task.Detail = "正在读取标题、时长和可用画质";
+            var source = MediaSource.FromHttpUrl(task.Source);
+            var resolved = await _mediaResolver.ResolveAsync(source, task.Quality, null, operation.Token).ConfigureAwait(true);
+            task.Name = resolved.Metadata.Title ?? new Uri(task.Source).Host;
+            task.MediaSummary = FormatOnlineSummary(resolved);
+            task.Detail = "信息已解析，正在下载视频";
+            task.State = "下载中";
+            var progress = new Progress<double>(value => task.ProgressPercent = (int)Math.Round(value * 100));
+            var downloadedPath = await _mediaResolver.DownloadAsync(resolved, _downloadsRoot, progress, operation.Token).ConfigureAwait(true);
+            task.OutputFilePath = downloadedPath;
+            task.State = "已下载";
+            task.Detail = "下载完成；文件已保存，后续可进行格式处理和上传";
+            task.ProgressPercent = 100;
+            StatusMessage = "在线视频下载完成";
+        }
+        catch (OperationCanceledException)
+        {
+            task.State = "已取消";
+            task.Detail = "下载已取消；未完成的临时文件已清理";
+            StatusMessage = "在线视频下载已取消";
+        }
+        catch (MediaResolutionException exception)
+        {
+            task.State = "失败";
+            task.Detail = exception.Message;
+            StatusMessage = "在线视频处理失败";
+        }
+        catch (Exception exception)
+        {
+            task.State = "失败";
+            task.Detail = exception is TimeoutException
+                ? "解析或下载超时，请检查网络连接后重试"
+                : "在线视频处理失败，请检查网络和 yt-dlp 安装状态";
+            StatusMessage = "在线视频处理失败";
+        }
+        finally
+        {
+            task.IsProcessing = false;
+            _localTaskCancellations.Remove(task);
+            operation.Dispose();
+        }
+    }
+
+    private static string FormatOnlineSummary(ResolvedMedia resolved)
+    {
+        var metadata = resolved.Metadata;
+        var duration = metadata.Duration is { } value ? $"{(int)value.TotalMinutes}:{value.Seconds:00}" : "时长未知";
+        var height = resolved.MaximumAvailableHeight is { } available ? $"最高 {available}p" : "画质信息未知";
+        var requested = resolved.Quality switch { VideoQuality.P720 => "上限 720p", VideoQuality.P1080 => "上限 1080p", _ => "来源最高" };
+        return string.Join(" · ", new[] { duration, height, requested }.Where(value => !string.IsNullOrWhiteSpace(value)));
+    }
+
+    private static VideoQuality ParseQuality(string value) => value switch
+    {
+        "720p" => VideoQuality.P720,
+        "来源最高" => VideoQuality.SourceBest,
+        _ => VideoQuality.P1080
+    };
+
+    private static string QualityFor(VideoQuality quality) => quality switch
+    {
+        VideoQuality.P720 => "720p",
+        VideoQuality.SourceBest => "来源最高",
+        _ => "1080p"
+    };
+
+    private void SavePreferences()
+    {
+        if (!int.TryParse(MaxConcurrentDownloads, out var concurrency)) concurrency = 2;
+        try { _preferencesStore.Save(new UserPreferences(ParseQuality(SelectedQuality), concurrency)); }
+        catch (Exception) { ToolDiagnostics = "偏好设置暂时无法保存；本次会话设置仍然生效。"; }
     }
 
     private async Task ProcessLocalFileAsync(VideoTaskItem task)
@@ -311,9 +440,10 @@ public partial class MediaToolItem(string id, string name, string status) : Obse
 
 public partial class VideoTaskItem(string name, string source, string sourceType, string state, string detail) : ObservableObject
 {
-    public string Name { get; } = name;
+    [ObservableProperty] private string _name = name;
     public string Source { get; } = source;
     public string SourceType { get; } = sourceType;
+    public VideoQuality Quality { get; init; } = VideoQuality.P1080;
     [ObservableProperty] private string _state = state;
     [ObservableProperty] private string _detail = detail;
     [ObservableProperty] private string _mediaSummary = "";

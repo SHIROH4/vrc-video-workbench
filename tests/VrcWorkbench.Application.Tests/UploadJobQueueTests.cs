@@ -8,6 +8,23 @@ namespace VrcWorkbench.Application.Tests;
 public sealed class UploadJobQueueTests
 {
     [Fact]
+    public async Task DynamicLimiter_enforces_and_updates_concurrency_at_runtime()
+    {
+        var limiter = new DynamicConcurrencyLimiter(2);
+        using var first = await limiter.AcquireAsync();
+        using var second = await limiter.AcquireAsync();
+        var waiting = limiter.AcquireAsync().AsTask();
+        Assert.False(waiting.IsCompleted);
+
+        limiter.Limit = 1;
+        first.Dispose();
+        Assert.False(waiting.IsCompleted);
+        second.Dispose();
+        using var third = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(1, limiter.Limit);
+    }
+
+    [Fact]
     public async Task Enqueue_persists_then_runs_pipeline()
     {
         var repository = new MemoryJobRepository();

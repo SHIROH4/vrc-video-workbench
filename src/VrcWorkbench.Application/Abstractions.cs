@@ -4,7 +4,16 @@ using VrcWorkbench.Domain.Storage;
 
 namespace VrcWorkbench.Application;
 
-public sealed record ResolvedMedia(MediaMetadata Metadata, string? DirectMediaUrl = null);
+public sealed record ResolvedMedia(MediaSource Source, VideoQuality Quality, MediaMetadata Metadata,
+    int? MaximumAvailableHeight, IReadOnlyList<int> AvailableHeights);
+public sealed record UserPreferences(VideoQuality Quality = VideoQuality.P1080, int MaxConcurrentDownloads = 2)
+{
+    public UserPreferences EnsureValid() => this with
+    {
+        Quality = Enum.IsDefined(Quality) ? Quality : VideoQuality.P1080,
+        MaxConcurrentDownloads = Math.Clamp(MaxConcurrentDownloads, 1, 4)
+    };
+}
 public sealed record ProcessedMedia(string FilePath, MediaMetadata Metadata, bool WasTranscoded);
 public sealed record MediaStreamInfo(int Index, string CodecType, string? CodecName,
     int? Width = null, int? Height = null, string? PixelFormat = null,
@@ -44,6 +53,12 @@ public interface IMediaResolver
         IProgress<double>? progress, CancellationToken cancellationToken);
     Task<string> DownloadAsync(ResolvedMedia media, string destinationDirectory,
         IProgress<double>? progress, CancellationToken cancellationToken);
+}
+
+public interface IUserPreferencesStore
+{
+    UserPreferences Load();
+    void Save(UserPreferences preferences);
 }
 
 public interface IMediaProcessor

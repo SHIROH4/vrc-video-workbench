@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using VrcWorkbench.App.ViewModels;
+using VrcWorkbench.Infrastructure;
 using VrcWorkbench.Infrastructure.MediaTools;
 using VrcWorkbench.Media;
 
@@ -16,10 +17,15 @@ public partial class MainWindow : Window
         var catalogClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         var toolInstaller = new MediaToolInstaller(downloadClient, toolsRoot);
         var processingRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VrcVideoWorkbench", "processing");
+        var appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VrcVideoWorkbench");
+        var processRunner = new ExternalProcessRunner();
         DataContext = new MainWindowViewModel(
             toolInstaller,
             new MediaToolReleaseCatalog(catalogClient),
-            new FfmpegMediaProcessor(new ExternalProcessRunner(), toolInstaller, processingRoot),
+            new FfmpegMediaProcessor(processRunner, toolInstaller, processingRoot),
+            new YtDlpMediaResolver(processRunner, toolInstaller),
+            new UserPreferencesStore(Path.Combine(appDataRoot, "preferences.json")),
+            Path.Combine(appDataRoot, "downloads"),
             ShowLicenseConsentAsync);
     }
 
