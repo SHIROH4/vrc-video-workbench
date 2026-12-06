@@ -107,7 +107,7 @@
             <TextBlock Text="你可以先从任务队列添加本地文件或视频链接。" FontSize="11" Foreground="#858780" HorizontalAlignment="Center" />
           </StackPanel>
         </Border>
-        <Border Grid.Row="1" IsVisible="{Binding IsSettingsSection}" Padding="24" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White" HorizontalAlignment="Left" Width="520">
+        <Border Grid.Row="1" IsVisible="{Binding IsSettingsSection}" Padding="24" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White" HorizontalAlignment="Left" Width="720">
           <StackPanel Spacing="16">
             <StackPanel Spacing="4">
               <TextBlock Text="偏好设置" FontSize="16" FontWeight="SemiBold" Foreground="#20211F" />
@@ -122,7 +122,34 @@
               <TextBlock Text="默认转码" FontSize="12" Foreground="#555750" />
               <TextBlock Text="MP4 · H.264 · AAC" FontSize="12" Foreground="#20211F" />
             </StackPanel>
-            <TextBlock Text="{Binding SettingsNote}" FontSize="11" Foreground="#858780" TextWrapping="Wrap" />
+            <Border Height="1" Background="#ECEDE9" />
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="4">
+                <TextBlock Text="媒体工具" FontSize="14" FontWeight="SemiBold" Foreground="#20211F" />
+                <TextBlock Text="使用前展示许可并取得同意；更新失败会保留现有版本。" FontSize="11" Foreground="#858780" TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Content="取消操作" Command="{Binding CancelToolOperationCommand}" IsVisible="{Binding IsUpdatingTools}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
+                <Button Content="刷新状态" Command="{Binding RefreshToolsCommand}" IsEnabled="{Binding !IsUpdatingTools}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
+              </StackPanel>
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Tools}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:MediaToolItem">
+                  <Border Padding="12" Margin="0,0,0,8" CornerRadius="9" Background="#FAFAF8">
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="#292A27" />
+                        <TextBlock Text="{Binding Status}" FontSize="10" Foreground="#858780" TextWrapping="Wrap" />
+                      </StackPanel>
+                      <Button Grid.Column="1" Grid.RowSpan="2" Content="安装 / 检查更新" Tag="{Binding Id}" Click="InstallTool_Click" Padding="12,7" CornerRadius="7" Background="#E9EAE6" VerticalAlignment="Center" />
+                      <TextBlock Grid.Row="1" Text="{Binding Version}" FontSize="10" Foreground="#555750" Margin="0,4,0,0" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="{Binding ToolDiagnostics}" FontSize="10" Foreground="#858780" TextWrapping="Wrap" />
           </StackPanel>
         </Border>
       </Grid>

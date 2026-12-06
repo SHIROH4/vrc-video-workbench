@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using VrcWorkbench.App.ViewModels;
+using VrcWorkbench.Infrastructure.MediaTools;
 
 namespace VrcWorkbench.App;
 
@@ -9,7 +10,13 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        DataContext = new MainWindowViewModel();
+        var toolsRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VrcVideoWorkbench", "tools");
+        var downloadClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var catalogClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        DataContext = new MainWindowViewModel(
+            new MediaToolInstaller(downloadClient, toolsRoot),
+            new MediaToolReleaseCatalog(catalogClient),
+            ShowLicenseConsentAsync);
     }
 
     private async void PickFiles_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -25,5 +32,59 @@ public partial class MainWindow : Window
         }).ConfigureAwait(true);
         if (DataContext is MainWindowViewModel viewModel)
             viewModel.AddFiles(files.Select(file => file.TryGetLocalPath()).Where(path => path is not null)!);
+    }
+
+    private async void InstallTool_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string toolId } && DataContext is MainWindowViewModel viewModel)
+            await viewModel.InstallOrUpdateToolCommand.ExecuteAsync(toolId).ConfigureAwait(true);
+    }
+
+    private async Task<bool> ShowLicenseConsentAsync(MediaToolManifest manifest)
+    {
+        var dialog = new Window
+        {
+            Title = "第三方媒体工具许可",
+            Width = 560,
+            Height = 400,
+            MinWidth = 480,
+            MinHeight = 340,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var content = new StackPanel { Margin = new Avalonia.Thickness(24), Spacing = 14 };
+        content.Children.Add(new TextBlock
+        {
+            Text = $"下载并运行 {manifest.Id} {manifest.Version}",
+            FontSize = 19,
+            FontWeight = Avalonia.Media.FontWeight.SemiBold,
+            Foreground = Avalonia.Media.Brushes.Black
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = manifest.Id == "ffmpeg"
+                ? "该工具用于读取媒体信息、转换视频格式及处理音视频流。此发行包采用 GPL 构建，以提供项目计划使用的 H.264 编码器。"
+                : "该工具用于解析用户提供的视频页面并下载用户有权访问的媒体内容。",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            FontSize = 13
+        });
+        content.Children.Add(new TextBlock { Text = $"许可证：{manifest.LicenseName}\n许可文本：{manifest.LicenseUri}\n官方下载：{manifest.DownloadUri}\nSHA-256：{manifest.Sha256}", TextWrapping = Avalonia.Media.TextWrapping.Wrap, FontSize = 11 });
+        content.Children.Add(new TextBlock
+        {
+            Text = "同意后，应用会下载该版本、校验 SHA-256，并将程序安装到当前 Windows 用户的本地应用数据目录。取消不会下载文件。",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            FontSize = 12
+        });
+
+        var buttons = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, Spacing = 8 };
+        var cancel = new Button { Content = "取消", Padding = new Avalonia.Thickness(14, 8) };
+        cancel.Click += (_, _) => dialog.Close(false);
+        var accept = new Button { Content = "同意并下载", Padding = new Avalonia.Thickness(14, 8), Background = Avalonia.Media.Brushes.Black, Foreground = Avalonia.Media.Brushes.White };
+        accept.Click += (_, _) => dialog.Close(true);
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(accept);
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        return await dialog.ShowDialog<bool>(this).ConfigureAwait(true);
     }
 }

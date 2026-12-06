@@ -29,10 +29,12 @@
 
 ## Step 4 — 首次获取工具与进程宿主
 
-- 工具清单记录名称、版本、下载源、SHA-256、许可证与 Windows 架构。
-- 首次运行说明用途/许可证并取得用户同意，再下载 yt-dlp、FFmpeg/FFprobe。
-- 校验通过后原子安装至应用数据目录；失败保留旧版本。设置页显示版本并提供手动更新/诊断。
-- 统一进程宿主：ArgumentList、安全环境变量、异步读取输出、取消、超时、退出码和脱敏日志。
+- [x] 工具清单记录名称、版本、下载源、SHA-256、许可证与 Windows x64 架构；从 yt-dlp 与 FFmpeg-Builds 官方 GitHub Release 元数据读取当前发行版，校验文件名和 HTTPS 下载源，并使用 Release digest 或上游 checksum 文件。FFmpeg 选择 GPL 构建，以提供规划中的 x264 编码器。
+- [x] 设置页提供工具状态、版本刷新和手动安装/更新；下载前展示用途、许可证、来源、SHA-256，并要求用户明确同意。
+- [x] 校验通过后原子安装至 `%LOCALAPPDATA%/VrcVideoWorkbench/tools`；版本目录分离、活动版本指针原子替换，更新失败恢复旧版。
+- [x] 统一进程宿主：`ArgumentList`、最小继承环境变量、异步有界读取 stdout/stderr、进程树取消、超时、退出码和 URL 查询参数脱敏。
+- [x] 单测覆盖许可拒绝、哈希不匹配、ZIP 路径穿越、安装记录校验、进程超时与输出脱敏。
+- 完成记录：[`step-4-completion.md`](step-4-completion.md)。
 
 ## Step 5 — 本地视频探测和转码
 
