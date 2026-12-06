@@ -1,0 +1,131 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:VrcWorkbench.App.ViewModels"
+        x:Class="VrcWorkbench.App.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Width="1180" Height="780" MinWidth="900" MinHeight="620"
+        Title="VRC Video Workbench" Background="#FFFFFF">
+  <Grid ColumnDefinitions="228,*" RowDefinitions="*">
+    <Border Grid.Column="0" Background="#FAFAF8" BorderBrush="#ECEDE9" BorderThickness="0,0,1,0" Padding="18,22">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="4,0,0,28">
+          <TextBlock Text="VRC  /  MEDIA" FontSize="11" FontWeight="Bold" Foreground="#858780" />
+          <TextBlock Text="工作台" FontSize="23" FontWeight="SemiBold" Foreground="#20211F" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Spacing="12" Margin="4,0,0,2">
+          <Border Height="1" Background="#E8E9E5" />
+          <TextBlock Text="本地视频 · 云端分享" FontSize="11" Foreground="#858780" />
+        </StackPanel>
+        <StackPanel Spacing="5">
+          <Button Classes="nav" Command="{Binding NavigateCommand}" CommandParameter="任务队列" Content="◷   任务队列" />
+          <Button Classes="nav" Command="{Binding NavigateCommand}" CommandParameter="媒体库" Content="▤   媒体库" />
+          <Button Classes="nav" Command="{Binding NavigateCommand}" CommandParameter="设置" Content="⚙   设置" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <Grid Grid.Column="1" RowDefinitions="Auto,*" Margin="34,26,34,22">
+      <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,22">
+        <StackPanel Spacing="5">
+          <TextBlock Text="{Binding CurrentSection}" FontSize="24" FontWeight="SemiBold" Foreground="#20211F" />
+          <TextBlock Text="整理媒体任务，生成可在 VRChat 播放的链接" FontSize="12" Foreground="#858780" />
+        </StackPanel>
+        <Button Grid.Column="1" Content="选择视频文件" Padding="16,10" CornerRadius="8" Background="#292A27" Foreground="White" Click="PickFiles_Click" VerticalAlignment="Center" />
+      </Grid>
+
+      <Grid Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="18">
+        <Border Padding="20" CornerRadius="14" Background="#F8F8F6" BorderBrush="#ECEDE9" BorderThickness="1">
+          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
+            <StackPanel Spacing="4">
+              <TextBlock Text="添加视频来源" FontSize="15" FontWeight="SemiBold" Foreground="#20211F" />
+              <TextBlock Text="拖入本地视频，或粘贴在线视频链接" FontSize="11" Foreground="#858780" />
+            </StackPanel>
+            <Border Grid.Column="1" Grid.RowSpan="3" Padding="10,6" CornerRadius="7" Background="#ECEDE9" VerticalAlignment="Center">
+              <TextBlock Text="最高 1080p" FontSize="11" Foreground="#555750" />
+            </Border>
+          <TextBox Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding SourceUrl, Mode=TwoWay}" PlaceholderText="粘贴 Bilibili、抖音或其他视频链接" Height="40" CornerRadius="8" />
+            <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#858780" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Content="加入队列" Command="{Binding AddUrlCommand}" Padding="14,8" CornerRadius="8" Background="#E9EAE6" Foreground="#292A27" />
+            </Grid>
+          </Grid>
+        </Border>
+
+        <Grid Grid.Row="1" ColumnDefinitions="*,300" ColumnSpacing="18" IsVisible="{Binding IsTasksSection}">
+          <Border Padding="18" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White">
+            <Grid RowDefinitions="Auto,*">
+              <Grid ColumnDefinitions="*,Auto" Margin="2,0,2,14">
+                <StackPanel Orientation="Horizontal" Spacing="9">
+                  <TextBlock Text="任务" FontSize="15" FontWeight="SemiBold" Foreground="#20211F" />
+                  <TextBlock Text="{Binding TaskCount}" FontSize="11" Foreground="#858780" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Grid.Column="1" Text="名称                         状态" FontSize="10" Foreground="#9A9B95" VerticalAlignment="Center" />
+              </Grid>
+              <Grid Grid.Row="1">
+                <ListBox ItemsSource="{Binding Tasks}" SelectedItem="{Binding SelectedTask, Mode=TwoWay}" Background="Transparent" BorderThickness="0">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:VideoTaskItem">
+                      <Border Padding="10,12" Margin="0,0,0,4" CornerRadius="9" Background="#FAFAF8">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <StackPanel Spacing="4">
+                            <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="#292A27" />
+                            <TextBlock Text="{Binding SourceType}" FontSize="10" Foreground="#858780" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="1" Text="{Binding State}" FontSize="10" Foreground="#666861" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <StackPanel IsVisible="{Binding !HasTasks}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7">
+                  <TextBlock Text="还没有任务" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="#555750" />
+                  <TextBlock Text="选择文件或粘贴链接开始" FontSize="11" HorizontalAlignment="Center" Foreground="#858780" />
+                </StackPanel>
+              </Grid>
+            </Grid>
+          </Border>
+
+          <Border Grid.Column="1" Padding="18" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White">
+            <StackPanel Spacing="12">
+              <TextBlock Text="任务详情" FontSize="15" FontWeight="SemiBold" Foreground="#20211F" />
+              <Border Height="1" Background="#ECEDE9" />
+              <TextBlock Text="{Binding SelectedTask.Name, FallbackValue=选择一个任务}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="#292A27" />
+              <TextBlock Text="{Binding SelectedTask.Detail, FallbackValue=任务状态和处理信息将显示在这里}" FontSize="11" TextWrapping="Wrap" Foreground="#858780" />
+              <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                <Button Content="取消" Command="{Binding CancelSelectedCommand}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
+                <Button Content="重试" Command="{Binding RetrySelectedCommand}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
+              </StackPanel>
+              <Border Height="1" Background="#ECEDE9" Margin="0,4" />
+              <TextBlock Text="工作流" FontSize="12" FontWeight="SemiBold" Foreground="#555750" />
+              <TextBlock Text="解析来源   →   媒体处理   →   云端上传" FontSize="10" Foreground="#858780" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+        </Grid>
+        <Border Grid.Row="1" IsVisible="{Binding IsLibrarySection}" Padding="22" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White">
+          <StackPanel Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Center">
+            <TextBlock Text="媒体库将在上传功能接入后显示云端媒体" FontSize="14" FontWeight="SemiBold" Foreground="#555750" HorizontalAlignment="Center" />
+            <TextBlock Text="你可以先从任务队列添加本地文件或视频链接。" FontSize="11" Foreground="#858780" HorizontalAlignment="Center" />
+          </StackPanel>
+        </Border>
+        <Border Grid.Row="1" IsVisible="{Binding IsSettingsSection}" Padding="24" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White" HorizontalAlignment="Left" Width="520">
+          <StackPanel Spacing="16">
+            <StackPanel Spacing="4">
+              <TextBlock Text="偏好设置" FontSize="16" FontWeight="SemiBold" Foreground="#20211F" />
+              <TextBlock Text="首发支持 Windows。设置将保存到本机用户配置。" FontSize="11" Foreground="#858780" />
+            </StackPanel>
+            <Border Height="1" Background="#ECEDE9" />
+            <StackPanel Spacing="5">
+              <TextBlock Text="媒体质量上限" FontSize="12" Foreground="#555750" />
+              <TextBlock Text="1080p（推荐）" FontSize="12" Foreground="#20211F" />
+            </StackPanel>
+            <StackPanel Spacing="5">
+              <TextBlock Text="默认转码" FontSize="12" Foreground="#555750" />
+              <TextBlock Text="MP4 · H.264 · AAC" FontSize="12" Foreground="#20211F" />
+            </StackPanel>
+            <TextBlock Text="{Binding SettingsNote}" FontSize="11" Foreground="#858780" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>
