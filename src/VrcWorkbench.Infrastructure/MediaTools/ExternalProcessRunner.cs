@@ -1,22 +1,9 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using VrcWorkbench.Application;
 
 namespace VrcWorkbench.Infrastructure.MediaTools;
-
-public sealed record ExternalProcessRequest(
-    string ExecutablePath,
-    IReadOnlyList<string> Arguments,
-    TimeSpan Timeout,
-    string? WorkingDirectory = null,
-    IReadOnlyDictionary<string, string?>? EnvironmentVariables = null);
-
-public sealed record ExternalProcessResult(int ExitCode, string StandardOutput, string StandardError, TimeSpan Duration);
-
-public interface IExternalProcessRunner
-{
-    Task<ExternalProcessResult> RunAsync(ExternalProcessRequest request, CancellationToken cancellationToken = default);
-}
 
 public sealed partial class ExternalProcessRunner : IExternalProcessRunner
 {
@@ -65,7 +52,7 @@ public sealed partial class ExternalProcessRunner : IExternalProcessRunner
         var stopwatch = Stopwatch.StartNew();
         if (!process.Start()) throw new InvalidOperationException("The external process could not be started.");
 
-        var stdoutTask = ReadBoundedAsync(process.StandardOutput);
+        var stdoutTask = ReadBoundedAsync(process.StandardOutput, request.StandardOutputProgress);
         var stderrTask = ReadBoundedAsync(process.StandardError);
         using var timeoutSource = new CancellationTokenSource(request.Timeout);
         using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
@@ -91,17 +78,39 @@ public sealed partial class ExternalProcessRunner : IExternalProcessRunner
         return new(process.ExitCode, RedactUrls(stdout), RedactUrls(stderr), stopwatch.Elapsed);
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader)
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, IProgress<string>? lineProgress = null)
     {
         var output = new StringBuilder(Math.Min(4096, MaxCapturedCharacters));
+        var line = new StringBuilder();
         var buffer = new char[4096];
+        var previousWasCarriageReturn = false;
         while (true)
         {
             var count = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
             if (count == 0) break;
-            var remaining = MaxCapturedCharacters - output.Length;
-            if (remaining > 0) output.Append(buffer, 0, Math.Min(remaining, count));
+            for (var index = 0; index < count; index++)
+            {
+                var character = buffer[index];
+                var remaining = MaxCapturedCharacters - output.Length;
+                if (remaining > 0) output.Append(character);
+                if (character is '\r' or '\n')
+                {
+                    if (character == '\n' && previousWasCarriageReturn)
+                    {
+                        previousWasCarriageReturn = false;
+                        continue;
+                    }
+                    if (line.Length > 0) lineProgress?.Report(RedactUrls(line.ToString()));
+                    line.Clear();
+                    previousWasCarriageReturn = character == '\r';
+                    continue;
+                }
+
+                previousWasCarriageReturn = false;
+                if (line.Length < 64 * 1024) line.Append(character);
+            }
         }
+        if (line.Length > 0) lineProgress?.Report(RedactUrls(line.ToString()));
         if (output.Length == MaxCapturedCharacters) output.AppendLine().Append("[output truncated]");
         return output.ToString();
     }

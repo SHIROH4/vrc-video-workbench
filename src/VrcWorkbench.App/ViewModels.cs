@@ -1,7 +1,10 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using System.Collections.ObjectModel;
+using VrcWorkbench.Application;
+using VrcWorkbench.Domain.Media;
 using VrcWorkbench.Infrastructure.MediaTools;
+using VrcWorkbench.Media;
 
 namespace VrcWorkbench.App.ViewModels;
 
@@ -9,13 +12,19 @@ public partial class MainWindowViewModel : ObservableObject
 {
     private readonly IMediaToolInstaller _toolInstaller;
     private readonly MediaToolReleaseCatalog _releaseCatalog;
+    private readonly IMediaProcessor _mediaProcessor;
     private readonly Func<MediaToolManifest, Task<bool>> _licenseConsent;
     private CancellationTokenSource? _toolOperationCancellation;
+    private readonly Dictionary<VideoTaskItem, CancellationTokenSource> _localTaskCancellations = [];
+    private readonly SemaphoreSlim _transcodeGate = new(1, 1);
+    private readonly SemaphoreSlim _probeGate = new(2, 2);
 
-    public MainWindowViewModel(IMediaToolInstaller toolInstaller, MediaToolReleaseCatalog releaseCatalog, Func<MediaToolManifest, Task<bool>> licenseConsent)
+    public MainWindowViewModel(IMediaToolInstaller toolInstaller, MediaToolReleaseCatalog releaseCatalog,
+        IMediaProcessor mediaProcessor, Func<MediaToolManifest, Task<bool>> licenseConsent)
     {
         _toolInstaller = toolInstaller;
         _releaseCatalog = releaseCatalog;
+        _mediaProcessor = mediaProcessor;
         _licenseConsent = licenseConsent;
         Tools.Add(new("yt-dlp", "视频解析组件", "正在读取本机状态"));
         Tools.Add(new("ffmpeg", "媒体处理组件", "正在读取本机状态"));
@@ -49,9 +58,10 @@ public partial class MainWindowViewModel : ObservableObject
     {
         foreach (var path in paths.Where(File.Exists))
         {
-            var task = new VideoTaskItem(Path.GetFileName(path), path, "本地文件", "等待中", "已加入队列");
+            var task = new VideoTaskItem(Path.GetFileName(path), path, "本地文件", "探测中", "正在读取媒体信息");
             Tasks.Insert(0, task);
             SelectedTask ??= task;
+            _ = ProcessLocalFileAsync(task);
         }
         RefreshCounters();
         if (Tasks.Count > 0) StatusMessage = "文件已加入任务队列";
@@ -82,6 +92,12 @@ public partial class MainWindowViewModel : ObservableObject
     private void CancelSelected()
     {
         if (SelectedTask is null) return;
+        if (_localTaskCancellations.TryGetValue(SelectedTask, out var cancellation))
+        {
+            SelectedTask.Detail = "正在取消媒体处理…";
+            cancellation.Cancel();
+            return;
+        }
         SelectedTask.State = "已取消";
         SelectedTask.Detail = "任务已取消";
         StatusMessage = "任务已取消";
@@ -91,9 +107,105 @@ public partial class MainWindowViewModel : ObservableObject
     private void RetrySelected()
     {
         if (SelectedTask is null) return;
+        if (SelectedTask.SourceType == "本地文件" && File.Exists(SelectedTask.Source))
+        {
+            _ = ProcessLocalFileAsync(SelectedTask);
+            return;
+        }
         SelectedTask.State = "等待中";
         SelectedTask.Detail = "已重新加入队列";
         StatusMessage = "任务已重新排队";
+    }
+
+    private async Task ProcessLocalFileAsync(VideoTaskItem task)
+    {
+        if (_localTaskCancellations.ContainsKey(task)) return;
+        var operation = new CancellationTokenSource();
+        _localTaskCancellations.Add(task, operation);
+        task.State = "探测中";
+        task.Detail = "正在读取媒体信息";
+        task.ProgressPercent = 0;
+        task.IsProcessing = true;
+        try
+        {
+            await _probeGate.WaitAsync(operation.Token).ConfigureAwait(true);
+            MediaProbeResult probe;
+            try
+            {
+                probe = await _mediaProcessor.ProbeDetailedAsync(task.Source, operation.Token).ConfigureAwait(true);
+            }
+            finally
+            {
+                _probeGate.Release();
+            }
+            task.MediaSummary = FormatMediaSummary(probe);
+            if (probe.IsCompatible)
+            {
+                task.OutputFilePath = task.Source;
+                task.State = "已就绪";
+                task.Detail = "文件已符合目标格式，无需转码";
+                task.ProgressPercent = 100;
+                StatusMessage = "本地视频探测完成";
+                return;
+            }
+
+            task.State = "排队转码";
+            task.Detail = "视频与目标播放格式不兼容，等待转码资源";
+            await _transcodeGate.WaitAsync(operation.Token).ConfigureAwait(true);
+            try
+            {
+                task.State = "转码中";
+                task.Detail = "正在生成 MP4 · H.264 · AAC 文件";
+                var progress = new Progress<double>(value => task.ProgressPercent = (int)Math.Round(value * 100));
+                var processed = await _mediaProcessor.ProcessAsync(task.Source, new TranscodeProfile(), progress, operation.Token, probe).ConfigureAwait(true);
+                task.OutputFilePath = processed.FilePath;
+                task.MediaSummary = FormatMetadata(processed.Metadata);
+                task.State = "已就绪";
+                task.Detail = "转码和输出校验完成；源文件未修改";
+                task.ProgressPercent = 100;
+                StatusMessage = "本地视频处理完成";
+            }
+            finally
+            {
+                _transcodeGate.Release();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            task.State = "已取消";
+            task.Detail = "媒体处理已取消；源文件未修改";
+            StatusMessage = "本地媒体处理已取消";
+        }
+        catch (MediaProcessingException exception)
+        {
+            task.State = "失败";
+            task.Detail = exception.Message;
+            StatusMessage = "本地视频处理失败";
+        }
+        catch (Exception exception)
+        {
+            task.State = "失败";
+            task.Detail = exception is FileNotFoundException
+                ? "找不到本地视频文件，请确认文件仍在原位置"
+                : "媒体处理失败，请检查 FFmpeg 安装状态和磁盘空间";
+            StatusMessage = "本地视频处理失败";
+        }
+        finally
+        {
+            task.IsProcessing = false;
+            _localTaskCancellations.Remove(task);
+            operation.Dispose();
+        }
+    }
+
+    private static string FormatMediaSummary(MediaProbeResult probe) =>
+        FormatMetadata(probe.Metadata) + (probe.HasAudio ? " · 含音轨" : " · 无音轨");
+
+    private static string FormatMetadata(MediaMetadata metadata)
+    {
+        var resolution = metadata.Width is not null && metadata.Height is not null ? $"{metadata.Width} × {metadata.Height}" : "分辨率未知";
+        var codecs = string.Join(" / ", new[] { metadata.VideoCodec, metadata.AudioCodec }.Where(codec => !string.IsNullOrWhiteSpace(codec)));
+        return string.Join(" · ", new[] { resolution, codecs, metadata.Container }.Where(value => !string.IsNullOrWhiteSpace(value)));
     }
 
     [RelayCommand]
@@ -204,4 +316,8 @@ public partial class VideoTaskItem(string name, string source, string sourceType
     public string SourceType { get; } = sourceType;
     [ObservableProperty] private string _state = state;
     [ObservableProperty] private string _detail = detail;
+    [ObservableProperty] private string _mediaSummary = "";
+    [ObservableProperty] private string _outputFilePath = "";
+    [ObservableProperty] private int _progressPercent;
+    [ObservableProperty] private bool _isProcessing;
 }

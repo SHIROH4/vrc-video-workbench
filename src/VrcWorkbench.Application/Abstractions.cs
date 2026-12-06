@@ -6,8 +6,22 @@ namespace VrcWorkbench.Application;
 
 public sealed record ResolvedMedia(MediaMetadata Metadata, string? DirectMediaUrl = null);
 public sealed record ProcessedMedia(string FilePath, MediaMetadata Metadata, bool WasTranscoded);
+public sealed record MediaStreamInfo(int Index, string CodecType, string? CodecName,
+    int? Width = null, int? Height = null, string? PixelFormat = null,
+    string? AverageFrameRate = null, string? RealFrameRate = null,
+    int? SampleRate = null, int? Channels = null);
+public sealed record MediaProbeResult(string FilePath, MediaMetadata Metadata,
+    string? FormatName, string? MajorBrand, string? PixelFormat,
+    string? AverageFrameRate, string? RealFrameRate,
+    bool HasVideo, bool HasAudio, bool IsCompatible,
+    IReadOnlyList<MediaStreamInfo> Streams);
 public sealed record UploadReceipt(ObjectKey Key, Uri PlaybackUrl, DateTimeOffset? ExpiresAt);
 public sealed record TransferProgress(long BytesTransferred, long? TotalBytes);
+public sealed record ExternalProcessRequest(string ExecutablePath, IReadOnlyList<string> Arguments,
+    TimeSpan Timeout, string? WorkingDirectory = null,
+    IReadOnlyDictionary<string, string?>? EnvironmentVariables = null,
+    IProgress<string>? StandardOutputProgress = null);
+public sealed record ExternalProcessResult(int ExitCode, string StandardOutput, string StandardError, TimeSpan Duration);
 
 public interface IJobRepository
 {
@@ -35,8 +49,19 @@ public interface IMediaResolver
 public interface IMediaProcessor
 {
     Task<MediaMetadata> ProbeAsync(string path, CancellationToken cancellationToken);
+    Task<MediaProbeResult> ProbeDetailedAsync(string path, CancellationToken cancellationToken);
     Task<ProcessedMedia> ProcessAsync(string path, TranscodeProfile profile,
-        IProgress<double>? progress, CancellationToken cancellationToken);
+        IProgress<double>? progress, CancellationToken cancellationToken, MediaProbeResult? sourceProbe = null);
+}
+
+public interface IExternalProcessRunner
+{
+    Task<ExternalProcessResult> RunAsync(ExternalProcessRequest request, CancellationToken cancellationToken = default);
+}
+
+public interface IMediaToolLocator
+{
+    Task<string?> GetExecutablePathAsync(string toolId, CancellationToken cancellationToken = default);
 }
 
 public interface IObjectStorageProvider

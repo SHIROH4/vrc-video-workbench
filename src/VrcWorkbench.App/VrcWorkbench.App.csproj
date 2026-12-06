@@ -16,5 +16,6 @@
   <ItemGroup>
     <ProjectReference Include="..\VrcWorkbench.Application\VrcWorkbench.Application.csproj" />
     <ProjectReference Include="..\VrcWorkbench.Infrastructure\VrcWorkbench.Infrastructure.csproj" />
+    <ProjectReference Include="..\VrcWorkbench.Media\VrcWorkbench.Media.csproj" />
   </ItemGroup>
 </Project>

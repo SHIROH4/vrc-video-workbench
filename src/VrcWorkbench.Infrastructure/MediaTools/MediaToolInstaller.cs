@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using VrcWorkbench.Application;
 
 namespace VrcWorkbench.Infrastructure.MediaTools;
 
@@ -9,11 +10,12 @@ public interface IMediaToolInstaller
     Task<InstalledMediaTool?> GetInstalledAsync(string toolId, CancellationToken cancellationToken = default);
 }
 
-public sealed class MediaToolInstaller(HttpClient httpClient, string toolsRoot) : IMediaToolInstaller
+public sealed class MediaToolInstaller(HttpClient httpClient, string toolsRoot) : IMediaToolInstaller, IMediaToolLocator
 {
     private const long MaxDownloadBytes = 350L * 1024 * 1024;
     private const long MaxExpandedBytes = 800L * 1024 * 1024;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> Locks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, VerifiedExecutable> _verifiedExecutables = new(StringComparer.OrdinalIgnoreCase);
 
     public async Task<InstalledMediaTool> InstallAsync(MediaToolManifest manifest, bool licenseAccepted, CancellationToken cancellationToken = default)
     {
@@ -115,10 +117,21 @@ public sealed class MediaToolInstaller(HttpClient httpClient, string toolsRoot) 
             !IsSha256(pointer.Sha256) || !IsSha256(pointer.PackageSha256) || string.IsNullOrWhiteSpace(pointer.ExecutableRelativePath)) return null;
         var executablePath = ResolveInside(toolRoot, Path.Combine(pointer.Version, pointer.ExecutableRelativePath));
         if (!File.Exists(executablePath)) return null;
+        var executableInfo = new FileInfo(executablePath);
+        if (_verifiedExecutables.TryGetValue(executablePath, out var cached) &&
+            cached.Length == executableInfo.Length && cached.LastWriteTimeUtc == executableInfo.LastWriteTimeUtc &&
+            string.Equals(cached.PackageSha256, pointer.PackageSha256, StringComparison.OrdinalIgnoreCase))
+            return cached.Tool;
+
         var actualHash = await ComputeSha256Async(executablePath, cancellationToken).ConfigureAwait(false);
         if (!string.Equals(actualHash, pointer.Sha256, StringComparison.OrdinalIgnoreCase)) return null;
-        return new(toolId, pointer.Version, executablePath, actualHash, pointer.PackageSha256);
+        var installed = new InstalledMediaTool(toolId, pointer.Version, executablePath, actualHash, pointer.PackageSha256);
+        _verifiedExecutables[executablePath] = new(executableInfo.Length, executableInfo.LastWriteTimeUtc, pointer.PackageSha256, installed);
+        return installed;
     }
+
+    public async Task<string?> GetExecutablePathAsync(string toolId, CancellationToken cancellationToken = default) =>
+        (await GetInstalledAsync(toolId, cancellationToken).ConfigureAwait(false))?.ExecutablePath;
 
     private async Task DownloadAsync(Uri uri, string destination, CancellationToken cancellationToken)
     {
@@ -232,4 +245,5 @@ public sealed class MediaToolInstaller(HttpClient httpClient, string toolsRoot) 
 
     private sealed record CurrentVersion(string Version, string ExecutableRelativePath, string Sha256, string PackageSha256);
     private sealed record InstalledMetadata(string Version, string ExecutableRelativePath, string PackageSha256, string ExecutableSha256);
+    private sealed record VerifiedExecutable(long Length, DateTime LastWriteTimeUtc, string PackageSha256, InstalledMediaTool Tool);
 }
