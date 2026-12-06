@@ -6,4 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\VrcWorkbench.Domain\VrcWorkbench.Domain.csproj" />
+  </ItemGroup>
 </Project>

@@ -6,4 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\VrcWorkbench.Domain\VrcWorkbench.Domain.csproj" />
+    <ProjectReference Include="..\VrcWorkbench.Storage.Abstractions\VrcWorkbench.Storage.Abstractions.csproj" />
+  </ItemGroup>
 </Project>
