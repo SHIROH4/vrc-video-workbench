@@ -15,3 +15,6 @@ appsettings.Local.json
 *.p12
 *.snk
 artifacts/
+.dotnet-cli/
+.nuget/
+.user-profile/
