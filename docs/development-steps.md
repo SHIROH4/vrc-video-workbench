@@ -75,10 +75,14 @@
 
 ## Step 9 — Windows 打包与安全审查
 
-- 生成签名安装包和 portable ZIP；.NET self-contained。
-- Actions 产出安装包、SHA-256、SBOM、第三方许可证、变更日志。
-- 测试干净 Windows 安装/卸载、升级/回滚、首次工具下载及校验失败场景。
-- 验收：未安装 .NET、FFmpeg、yt-dlp 的系统可完成第一个任务；无密钥打包。
+- [x] self-contained `win-x64` 发布，提供 Inno Setup 当前用户安装器和 portable ZIP；关闭 trimming，避免 Avalonia 反射/原生依赖被裁剪。
+- [x] 发布生成 SHA-256 清单、CycloneDX SBOM、NuGet 第三方许可文本、变更日志和签名状态；检查发布目录不包含用户 COS 密钥。
+- [x] 支持通过 `WINDOWS_SIGNING_CERT_PFX_BASE64` 与 `WINDOWS_SIGNING_CERT_PASSWORD` Secrets 为应用和安装器签名；未配置时明确标注 unsigned。ZIP 内应用可执行文件仍保持签名。
+- [x] 包含包内/解压后启动 smoke test，以及安装、同版本重装、卸载和用户数据保留检查；安装目录是 per-user，卸载保留 `%LOCALAPPDATA%/VrcVideoWorkbench`。
+- [ ] 真实跨版本升级与旧版本回滚需有至少两个可用版本包；本步骤验证同版本重装和数据保留，旧版本安装器可用于回滚，跨版本场景待 preview 发布时补测。
+- [ ] 未安装 FFmpeg/yt-dlp 的首次在线任务以及工具哈希/许可拒绝流程已有 Step 4 覆盖；本步骤不重复对生产站点执行下载测试。
+- 发布 workflow 仅上传 Actions artifacts，不自动创建公开 Release：仓库开源许可证仍未决定，签名证书也尚未配置。
+- 完成记录：[`step-9-completion.md`](step-9-completion.md)。
 
 ## Step 10 — Preview 与 Stable
 

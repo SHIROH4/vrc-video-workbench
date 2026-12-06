@@ -1,0 +1,67 @@
+name: Windows Release Packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Restore
+        run: dotnet restore VrcVideoWorkbench.slnx
+      - name: Check formatting
+        run: dotnet format VrcVideoWorkbench.slnx --verify-no-changes --no-restore
+      - name: Build
+        run: dotnet build VrcVideoWorkbench.slnx --configuration Release --no-restore
+      - name: Test
+        run: dotnet test VrcVideoWorkbench.slnx --configuration Release --no-build
+      - name: Configure signing (optional)
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_CERT_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_PFX_BASE64 }}
+          WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if ($env:WINDOWS_SIGNING_CERT_PFX_BASE64 -and $env:WINDOWS_SIGNING_CERT_PASSWORD) {
+            $certPath = Join-Path $env:RUNNER_TEMP 'vrc-workbench-signing.pfx'
+            [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_PFX_BASE64))
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw 'Windows SDK signtool.exe was not found.' }
+            "WINDOWS_SIGNING_CERT_PATH=$certPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "SIGNTOOL_PATH=$($signtool.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            'No signing certificate secrets configured; package will be marked unsigned.' | Write-Output
+          }
+      - name: Build portable and installer packages
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.1.0-preview.0' }
+          ./eng/Publish-Windows.ps1 -Version $version
+          $installer = Get-ChildItem artifacts/windows -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Installer artifact was not produced.' }
+          ./eng/Test-Windows-Installer.ps1 -InstallerPath $installer.FullName
+          if ($env:WINDOWS_SIGNING_CERT_PATH) { Remove-Item -LiteralPath $env:WINDOWS_SIGNING_CERT_PATH -Force }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vrc-video-workbench-windows-${{ github.ref_name }}
+          path: |
+            artifacts/windows/*.zip
+            artifacts/windows/*-setup.exe
+            artifacts/windows/SHA256SUMS.txt
+            artifacts/windows/metadata/**
+          if-no-files-found: error
+          retention-days: 30
