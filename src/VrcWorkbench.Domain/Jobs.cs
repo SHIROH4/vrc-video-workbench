@@ -15,8 +15,10 @@ public sealed class UploadJob
         [JobState.Transcoding] = [JobState.Uploading, JobState.Failed, JobState.NeedsAttention, JobState.CancelRequested],
         [JobState.Uploading] = [JobState.Completed, JobState.Failed, JobState.NeedsAttention, JobState.CancelRequested],
         [JobState.CancelRequested] = [JobState.Canceled, JobState.Failed],
-        [JobState.Failed] = [JobState.Queued], [JobState.NeedsAttention] = [JobState.Queued, JobState.Canceled],
-        [JobState.Canceled] = [JobState.Queued], [JobState.Completed] = []
+        [JobState.Failed] = [JobState.Queued],
+        [JobState.NeedsAttention] = [JobState.Queued, JobState.Canceled],
+        [JobState.Canceled] = [JobState.Queued],
+        [JobState.Completed] = []
     };
 
     private UploadJob(Guid id, MediaSource source, DateTimeOffset now) { Id = id; Source = source; CreatedAt = UpdatedAt = now; }

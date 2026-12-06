@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using VrcWorkbench.Application;
 using VrcWorkbench.Domain.Jobs;
 using VrcWorkbench.Domain.Media;
 using Xunit;
@@ -14,17 +13,17 @@ public sealed class UploadJobQueueTests
         var repository = new MemoryJobRepository();
         var pipeline = new CompletingPipeline(repository);
         await using var queue = new UploadJobQueue(repository, pipeline, workerCount: 1);
-        await queue.StartAsync().ConfigureAwait(false);
-        var id = await queue.EnqueueAsync(MediaSource.FromHttpUrl("https://example.com/video")).ConfigureAwait(false);
-        await pipeline.Completed.Task.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
-        Assert.Equal(JobState.Completed, (await repository.GetAsync(id, default).ConfigureAwait(false))!.State);
+        await queue.StartAsync();
+        var id = await queue.EnqueueAsync(MediaSource.FromHttpUrl("https://example.com/video"));
+        await pipeline.Completed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(JobState.Completed, (await repository.GetAsync(id, default))!.State);
     }
 
     [Fact]
     public async Task Rejects_enqueue_before_start()
     {
         await using var queue = new UploadJobQueue(new MemoryJobRepository(), new NoopPipeline());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => queue.EnqueueAsync(MediaSource.FromLocalFile("video.mp4"))).ConfigureAwait(false);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => queue.EnqueueAsync(MediaSource.FromLocalFile("video.mp4")));
     }
 
     private sealed class MemoryJobRepository : IJobRepository
