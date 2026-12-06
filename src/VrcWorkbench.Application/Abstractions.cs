@@ -14,6 +14,14 @@ public interface IJobRepository
     Task AddAsync(UploadJob job, CancellationToken cancellationToken);
     Task<UploadJob?> GetAsync(Guid id, CancellationToken cancellationToken);
     Task SaveAsync(UploadJob job, CancellationToken cancellationToken);
+    Task<IReadOnlyList<UploadJob>> GetUnfinishedAsync(CancellationToken cancellationToken);
+}
+
+public interface ICredentialStore
+{
+    void Write(string target, string secret);
+    string? Read(string target);
+    void Delete(string target);
 }
 
 public interface IMediaResolver

@@ -32,6 +32,8 @@ public sealed class UploadJobQueueTests
         public Task AddAsync(UploadJob job, CancellationToken cancellationToken) { _jobs[job.Id] = job; return Task.CompletedTask; }
         public Task<UploadJob?> GetAsync(Guid id, CancellationToken cancellationToken) { _jobs.TryGetValue(id, out var job); return Task.FromResult(job); }
         public Task SaveAsync(UploadJob job, CancellationToken cancellationToken) { _jobs[job.Id] = job; return Task.CompletedTask; }
+        public Task<IReadOnlyList<UploadJob>> GetUnfinishedAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<UploadJob>>(_jobs.Values.Where(job => job.State is not JobState.Completed and not JobState.Failed and not JobState.Canceled).ToArray());
     }
 
     private sealed class CompletingPipeline(MemoryJobRepository repository) : IUploadPipeline

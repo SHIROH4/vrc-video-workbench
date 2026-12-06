@@ -35,6 +35,15 @@ public sealed class UploadJob
         return new UploadJob(Guid.NewGuid(), source, now ?? DateTimeOffset.UtcNow);
     }
 
+    public static UploadJob Restore(Guid id, MediaSource source, JobState state,
+        DateTimeOffset createdAt, DateTimeOffset updatedAt, string? errorCode)
+    {
+        if (id == Guid.Empty) throw new ArgumentException("Job ID cannot be empty.", nameof(id));
+        if (!Enum.IsDefined(state)) throw new ArgumentOutOfRangeException(nameof(state));
+        var job = new UploadJob(id, source, createdAt) { State = state, UpdatedAt = updatedAt, ErrorCode = errorCode };
+        return job;
+    }
+
     public void TransitionTo(JobState next, DateTimeOffset? now = null, string? errorCode = null)
     {
         if (!Allowed[State].Contains(next)) throw new InvalidJobTransitionException(State, next);
