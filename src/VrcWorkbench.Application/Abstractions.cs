@@ -8,12 +8,23 @@ public sealed record ResolvedMedia(MediaSource Source, VideoQuality Quality, Med
     int? MaximumAvailableHeight, IReadOnlyList<int> AvailableHeights);
 public sealed record UserPreferences(VideoQuality Quality = VideoQuality.P1080, int MaxConcurrentDownloads = 2)
 {
+    public string CosBucket { get; init; } = string.Empty;
+    public string CosRegion { get; init; } = string.Empty;
+    public string CosKeyPrefix { get; init; } = "vrc-video-workbench";
+    public int SignedUrlHours { get; init; } = 24;
+
     public UserPreferences EnsureValid() => this with
     {
         Quality = Enum.IsDefined(Quality) ? Quality : VideoQuality.P1080,
-        MaxConcurrentDownloads = Math.Clamp(MaxConcurrentDownloads, 1, 4)
+        MaxConcurrentDownloads = Math.Clamp(MaxConcurrentDownloads, 1, 4),
+        CosBucket = CosBucket?.Trim() ?? string.Empty,
+        CosRegion = CosRegion?.Trim() ?? string.Empty,
+        CosKeyPrefix = (CosKeyPrefix?.Trim('/') ?? string.Empty).Replace('\\', '/'),
+        SignedUrlHours = Math.Clamp(SignedUrlHours, 1, 168)
     };
 }
+
+public sealed record StoredCosObject(ObjectKey Key, long SizeBytes, DateTimeOffset? LastModified);
 public sealed record ProcessedMedia(string FilePath, MediaMetadata Metadata, bool WasTranscoded);
 public sealed record MediaStreamInfo(int Index, string CodecType, string? CodecName,
     int? Width = null, int? Height = null, string? PixelFormat = null,
@@ -82,7 +93,11 @@ public interface IMediaToolLocator
 public interface IObjectStorageProvider
 {
     Task<UploadReceipt> UploadAsync(string path, UploadTarget target,
-        IProgress<TransferProgress>? progress, CancellationToken cancellationToken);
+        IProgress<TransferProgress>? progress, CancellationToken cancellationToken, TimeSpan? playbackLinkLifetime = null);
+    Task ValidateConnectionAsync(UploadTarget target, CancellationToken cancellationToken);
+    Task<IReadOnlyList<StoredCosObject>> ListObjectsAsync(UploadTarget target, int maxItems, CancellationToken cancellationToken);
+    Task<Uri> CreatePlaybackUrlAsync(UploadTarget target, ObjectKey key, TimeSpan lifetime, CancellationToken cancellationToken);
+    Task DeleteAsync(UploadTarget target, ObjectKey key, CancellationToken cancellationToken);
 }
 
 public interface IUploadPipeline

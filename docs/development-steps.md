@@ -56,9 +56,12 @@
 
 ## Step 7 — COS 上传和管理
 
-- BYOK 表单写 Windows Credential Manager；Bucket/Region 等非秘密设置写配置。
-- 实现凭据验证、流式/分块上传、进度、限流重试、对象列表、签名链接、删除。
-- 使用 mock 和专用测试桶验证；日志/诊断输出不包含秘密。
+- [x] BYOK 设置表单：SecretId/SecretKey 写 Windows Credential Manager，可替换或删除；Bucket/Region/对象前缀和签名链接有效期写普通设置文件。
+- [x] 在独立 Storage 实现中接入腾讯云 COS .NET SDK：校验桶连通性、自动分片上传和进度、限流/服务端错误有限重试、对象列表、私有对象限时签名链接及前缀内删除。
+- [x] 应用任务可上传已下载/处理视频，任务详情展示对象键、分享 URL 和到期时间；媒体库支持刷新、生成链接和确认删除。
+- [x] 校验 bucket / region / object key，链接仅接受 HTTPS；任务错误和状态文案不泄露 SDK 原始异常或凭据。
+- [x] 单测用 fake COS client 覆盖凭据传递、上传/进度、连接、列表、签名链接、删除、重试和前缀隔离。
+- 完成记录：[`step-7-completion.md`](step-7-completion.md)。实桶 smoke test 需要用户在设置页输入自己的 BYOK 凭据和 bucket。
 
 ## Step 8 — 端到端可靠性
 

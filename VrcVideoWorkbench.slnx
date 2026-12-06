@@ -11,6 +11,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/VrcWorkbench.Infrastructure.Tests/VrcWorkbench.Infrastructure.Tests.csproj" />
     <Project Path="tests/VrcWorkbench.Media.Tests/VrcWorkbench.Media.Tests.csproj" />
+    <Project Path="tests/VrcWorkbench.Storage.Tests/VrcWorkbench.Storage.Tests.csproj" />
     <Project Path="tests/VrcWorkbench.Domain.Tests/VrcWorkbench.Domain.Tests.csproj" />
     <Project Path="tests/VrcWorkbench.Application.Tests/VrcWorkbench.Application.Tests.csproj" />
   </Folder>

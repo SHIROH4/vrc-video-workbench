@@ -1,5 +1,6 @@
 using VrcWorkbench.Domain.Jobs;
 using VrcWorkbench.Domain.Media;
+using VrcWorkbench.Domain.Storage;
 using Xunit;
 
 namespace VrcWorkbench.Domain.Tests;
@@ -51,4 +52,22 @@ public sealed class MediaSourceTests
     [InlineData("https://user:pass@example.com/video")]
     public void Rejects_invalid_urls(string value) =>
         Assert.Throws<ArgumentException>(() => MediaSource.FromHttpUrl(value));
+}
+
+public sealed class UploadTargetTests
+{
+    [Fact]
+    public void EnsureValid_acceptsCosBucketAndRegion()
+    {
+        var target = new UploadTarget("examplebucket-1250000000", "ap-guangzhou", "media/videos");
+        target.EnsureValid();
+    }
+
+    [Theory]
+    [InlineData("../bucket-1250000000", "ap-guangzhou", "media")]
+    [InlineData("examplebucket-1250000000", "invalid region", "media")]
+    [InlineData("examplebucket-1250000000", "ap-guangzhou", "media/../private")]
+    [InlineData("examplebucket-1250000000", "ap-guangzhou", "media\\private")]
+    public void EnsureValid_rejects_invalidBucketRegionAndKeyPrefix(string bucket, string region, string prefix) =>
+        Assert.Throws<ArgumentException>(() => new UploadTarget(bucket, region, prefix).EnsureValid());
 }

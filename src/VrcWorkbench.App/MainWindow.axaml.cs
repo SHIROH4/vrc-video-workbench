@@ -4,6 +4,7 @@ using VrcWorkbench.App.ViewModels;
 using VrcWorkbench.Infrastructure;
 using VrcWorkbench.Infrastructure.MediaTools;
 using VrcWorkbench.Media;
+using VrcWorkbench.Storage.TencentCos;
 
 namespace VrcWorkbench.App;
 
@@ -19,12 +20,15 @@ public partial class MainWindow : Window
         var processingRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VrcVideoWorkbench", "processing");
         var appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VrcVideoWorkbench");
         var processRunner = new ExternalProcessRunner();
+        var credentialStore = new WindowsCredentialStore();
         DataContext = new MainWindowViewModel(
             toolInstaller,
             new MediaToolReleaseCatalog(catalogClient),
             new FfmpegMediaProcessor(processRunner, toolInstaller, processingRoot),
             new YtDlpMediaResolver(processRunner, toolInstaller),
             new UserPreferencesStore(Path.Combine(appDataRoot, "preferences.json")),
+            new TencentCosStorageProvider(credentialStore, new TencentCosSdkClientFactory()),
+            credentialStore,
             Path.Combine(appDataRoot, "downloads"),
             ShowLicenseConsentAsync);
     }
@@ -48,6 +52,59 @@ public partial class MainWindow : Window
     {
         if (sender is Button { Tag: string toolId } && DataContext is MainWindowViewModel viewModel)
             await viewModel.InstallOrUpdateToolCommand.ExecuteAsync(toolId).ConfigureAwait(true);
+    }
+
+    private async void CreateCosLink_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: CloudObjectItem item } && DataContext is MainWindowViewModel viewModel)
+            await viewModel.CreatePlaybackUrlAsync(item).ConfigureAwait(true);
+    }
+
+    private async void DeleteCosObject_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: CloudObjectItem item } || DataContext is not MainWindowViewModel viewModel) return;
+        if (!await ConfirmCosDeleteAsync(item).ConfigureAwait(true)) return;
+        await viewModel.DeleteCloudObjectAsync(item).ConfigureAwait(true);
+    }
+
+    private async Task<bool> ConfirmCosDeleteAsync(CloudObjectItem item)
+    {
+        var dialog = new Window
+        {
+            Title = "删除 COS 对象",
+            Width = 460,
+            Height = 220,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var content = new StackPanel { Margin = new Avalonia.Thickness(24), Spacing = 14 };
+        content.Children.Add(new TextBlock
+        {
+            Text = $"确定从 COS 删除“{item.DisplayName}”吗？此操作无法撤销。",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            FontSize = 14
+        });
+        var buttons = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            Spacing = 8
+        };
+        var cancel = new Button { Content = "取消", Padding = new Avalonia.Thickness(14, 8) };
+        cancel.Click += (_, _) => dialog.Close(false);
+        var confirm = new Button
+        {
+            Content = "删除对象",
+            Padding = new Avalonia.Thickness(14, 8),
+            Background = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#8B3A32")),
+            Foreground = Avalonia.Media.Brushes.White
+        };
+        confirm.Click += (_, _) => dialog.Close(true);
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(confirm);
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        return await dialog.ShowDialog<bool>(this).ConfigureAwait(true);
     }
 
     private async Task<bool> ShowLicenseConsentAsync(MediaToolManifest manifest)

@@ -3,8 +3,10 @@ using CommunityToolkit.Mvvm.Input;
 using System.Collections.ObjectModel;
 using VrcWorkbench.Application;
 using VrcWorkbench.Domain.Media;
+using VrcWorkbench.Domain.Storage;
 using VrcWorkbench.Infrastructure.MediaTools;
 using VrcWorkbench.Media;
+using VrcWorkbench.Storage.TencentCos;
 
 namespace VrcWorkbench.App.ViewModels;
 
@@ -15,6 +17,8 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly IMediaProcessor _mediaProcessor;
     private readonly IMediaResolver _mediaResolver;
     private readonly IUserPreferencesStore _preferencesStore;
+    private readonly ICredentialStore _credentialStore;
+    private readonly IObjectStorageProvider _objectStorageProvider;
     private readonly Func<MediaToolManifest, Task<bool>> _licenseConsent;
     private CancellationTokenSource? _toolOperationCancellation;
     private readonly Dictionary<VideoTaskItem, CancellationTokenSource> _localTaskCancellations = [];
@@ -25,18 +29,28 @@ public partial class MainWindowViewModel : ObservableObject
 
     public MainWindowViewModel(IMediaToolInstaller toolInstaller, MediaToolReleaseCatalog releaseCatalog,
         IMediaProcessor mediaProcessor, IMediaResolver mediaResolver, IUserPreferencesStore preferencesStore,
-        string downloadsRoot, Func<MediaToolManifest, Task<bool>> licenseConsent)
+        IObjectStorageProvider objectStorageProvider, ICredentialStore credentialStore, string downloadsRoot,
+        Func<MediaToolManifest, Task<bool>> licenseConsent)
     {
         _toolInstaller = toolInstaller;
         _releaseCatalog = releaseCatalog;
         _mediaProcessor = mediaProcessor;
         _mediaResolver = mediaResolver;
         _preferencesStore = preferencesStore;
+        _objectStorageProvider = objectStorageProvider;
+        _credentialStore = credentialStore;
         _downloadsRoot = downloadsRoot;
         var preferences = preferencesStore.Load().EnsureValid();
         _downloadGate = new DynamicConcurrencyLimiter(preferences.MaxConcurrentDownloads);
         _selectedQuality = QualityFor(preferences.Quality);
         _maxConcurrentDownloads = preferences.MaxConcurrentDownloads.ToString();
+        _cosBucket = preferences.CosBucket;
+        _cosRegion = preferences.CosRegion;
+        _cosKeyPrefix = preferences.CosKeyPrefix;
+        _signedUrlHours = preferences.SignedUrlHours.ToString();
+        HasSavedCosCredentials = !string.IsNullOrWhiteSpace(credentialStore.Read(TencentCosStorageProvider.SecretIdTarget)) &&
+            !string.IsNullOrWhiteSpace(credentialStore.Read(TencentCosStorageProvider.SecretKeyTarget));
+        CosStatusMessage = HasSavedCosCredentials ? "COS 密钥已保存到 Windows 凭据管理器" : "尚未保存 COS 密钥";
         _licenseConsent = licenseConsent;
         Tools.Add(new("yt-dlp", "视频解析组件", "正在读取本机状态"));
         Tools.Add(new("ffmpeg", "媒体处理组件", "正在读取本机状态"));
@@ -51,12 +65,25 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private string _toolDiagnostics = "工具状态尚未检查";
     [ObservableProperty] private string _selectedQuality = "1080p";
     [ObservableProperty] private string _maxConcurrentDownloads = "2";
+    [ObservableProperty] private string _cosBucket = string.Empty;
+    [ObservableProperty] private string _cosRegion = string.Empty;
+    [ObservableProperty] private string _cosKeyPrefix = "vrc-video-workbench";
+    [ObservableProperty] private string _signedUrlHours = "24";
+    [ObservableProperty] private string _secretIdInput = string.Empty;
+    [ObservableProperty] private string _secretKeyInput = string.Empty;
+    [ObservableProperty] private bool _hasSavedCosCredentials;
+    [ObservableProperty] private bool _isCosBusy;
+    [ObservableProperty] private string _cosStatusMessage = "COS 尚未配置";
 
     public ObservableCollection<VideoTaskItem> Tasks { get; } = [];
     public ObservableCollection<VideoTaskItem> Library { get; } = [];
+    public ObservableCollection<CloudObjectItem> CloudObjects { get; } = [];
     public ObservableCollection<MediaToolItem> Tools { get; } = [];
     public IReadOnlyList<string> QualityOptions { get; } = ["720p", "1080p", "来源最高"];
     public IReadOnlyList<string> DownloadConcurrencyOptions { get; } = ["1", "2", "3", "4"];
+    public IReadOnlyList<string> SignedUrlHoursOptions { get; } = ["1", "6", "24", "72", "168"];
+    public string CloudObjectCount => $"{CloudObjects.Count} 个对象";
+    public bool HasCloudObjects => CloudObjects.Count > 0;
     public string TaskCount => $"{Tasks.Count} 项任务";
     public bool HasTasks => Tasks.Count > 0;
     public bool IsTasksSection => CurrentSection == "任务队列";
@@ -242,8 +269,208 @@ public partial class MainWindowViewModel : ObservableObject
     private void SavePreferences()
     {
         if (!int.TryParse(MaxConcurrentDownloads, out var concurrency)) concurrency = 2;
-        try { _preferencesStore.Save(new UserPreferences(ParseQuality(SelectedQuality), concurrency)); }
+        if (!int.TryParse(SignedUrlHours, out var expiryHours)) expiryHours = 24;
+        try
+        {
+            _preferencesStore.Save(new UserPreferences(ParseQuality(SelectedQuality), concurrency)
+            {
+                CosBucket = CosBucket,
+                CosRegion = CosRegion,
+                CosKeyPrefix = CosKeyPrefix,
+                SignedUrlHours = expiryHours
+            });
+        }
         catch (Exception) { ToolDiagnostics = "偏好设置暂时无法保存；本次会话设置仍然生效。"; }
+    }
+
+    private UploadTarget GetUploadTarget()
+    {
+        var target = new UploadTarget(CosBucket.Trim(), CosRegion.Trim(), CosKeyPrefix.Trim().Trim('/'));
+        target.EnsureValid();
+        return target;
+    }
+
+    [RelayCommand]
+    private void SaveCosSettings()
+    {
+        try
+        {
+            _ = GetUploadTarget();
+            SavePreferences();
+            CosStatusMessage = "COS 桶设置已保存到本机";
+        }
+        catch (ArgumentException exception) { CosStatusMessage = exception.Message; }
+    }
+
+    [RelayCommand]
+    private void SaveCosCredentials()
+    {
+        if (string.IsNullOrWhiteSpace(SecretIdInput) || string.IsNullOrWhiteSpace(SecretKeyInput))
+        {
+            CosStatusMessage = "请输入 SecretId 和 SecretKey";
+            return;
+        }
+        try
+        {
+            _credentialStore.Write(TencentCosStorageProvider.SecretIdTarget, SecretIdInput.Trim());
+            _credentialStore.Write(TencentCosStorageProvider.SecretKeyTarget, SecretKeyInput.Trim());
+            SecretIdInput = string.Empty;
+            SecretKeyInput = string.Empty;
+            HasSavedCosCredentials = true;
+            CosStatusMessage = "密钥已安全保存到当前 Windows 用户的凭据管理器";
+        }
+        catch (Exception)
+        {
+            CosStatusMessage = "无法写入 Windows 凭据管理器；请检查当前 Windows 用户权限";
+        }
+    }
+
+    [RelayCommand]
+    private void RemoveCosCredentials()
+    {
+        try
+        {
+            _credentialStore.Delete(TencentCosStorageProvider.SecretIdTarget);
+            _credentialStore.Delete(TencentCosStorageProvider.SecretKeyTarget);
+            HasSavedCosCredentials = false;
+            CosStatusMessage = "COS 密钥已从 Windows 凭据管理器删除";
+        }
+        catch (Exception) { CosStatusMessage = "无法删除 Windows 凭据；请检查当前 Windows 用户权限"; }
+    }
+
+    [RelayCommand]
+    private async Task ValidateCosConnectionAsync()
+    {
+        if (IsCosBusy) return;
+        IsCosBusy = true;
+        try
+        {
+            var target = GetUploadTarget();
+            SavePreferences();
+            await _objectStorageProvider.ValidateConnectionAsync(target, CancellationToken.None).ConfigureAwait(true);
+            CosStatusMessage = "连接成功；COS 桶和凭据可用";
+        }
+        catch (CosStorageException exception) { CosStatusMessage = exception.Message; }
+        catch (ArgumentException exception) { CosStatusMessage = exception.Message; }
+        catch (Exception) { CosStatusMessage = "COS 连接失败，请检查凭据、Region、桶权限和网络"; }
+        finally { IsCosBusy = false; }
+    }
+
+    [RelayCommand]
+    private async Task RefreshCloudObjectsAsync()
+    {
+        if (IsCosBusy) return;
+        IsCosBusy = true;
+        try
+        {
+            var target = GetUploadTarget();
+            SavePreferences();
+            var objects = await _objectStorageProvider.ListObjectsAsync(target, 100, CancellationToken.None).ConfigureAwait(true);
+            CloudObjects.Clear();
+            foreach (var item in objects) CloudObjects.Add(new CloudObjectItem(item));
+            OnPropertyChanged(nameof(CloudObjectCount));
+            OnPropertyChanged(nameof(HasCloudObjects));
+            CosStatusMessage = objects.Count == 100 ? "已加载前 100 个对象" : $"已加载 {objects.Count} 个对象";
+        }
+        catch (CosStorageException exception) { CosStatusMessage = exception.Message; }
+        catch (ArgumentException exception) { CosStatusMessage = exception.Message; }
+        catch (Exception) { CosStatusMessage = "读取 COS 媒体库失败，请检查密钥和 ListBucket 权限"; }
+        finally { IsCosBusy = false; }
+    }
+
+    public async Task<string?> CreatePlaybackUrlAsync(CloudObjectItem item)
+    {
+        try
+        {
+            var lifetime = TimeSpan.FromHours(int.TryParse(SignedUrlHours, out var hours) ? Math.Clamp(hours, 1, 168) : 24);
+            var url = await _objectStorageProvider.CreatePlaybackUrlAsync(GetUploadTarget(), item.Key, lifetime, CancellationToken.None).ConfigureAwait(true);
+            item.PlaybackUrl = url.ToString();
+            item.LinkExpiresAt = DateTimeOffset.UtcNow.Add(lifetime).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+            return item.PlaybackUrl;
+        }
+        catch (CosStorageException exception) { CosStatusMessage = exception.Message; }
+        catch (ArgumentException exception) { CosStatusMessage = exception.Message; }
+        catch (Exception) { CosStatusMessage = "生成分享链接失败，请检查密钥权限"; }
+        return null;
+    }
+
+    public async Task DeleteCloudObjectAsync(CloudObjectItem item)
+    {
+        if (IsCosBusy) return;
+        IsCosBusy = true;
+        try
+        {
+            await _objectStorageProvider.DeleteAsync(GetUploadTarget(), item.Key, CancellationToken.None).ConfigureAwait(true);
+            CloudObjects.Remove(item);
+            OnPropertyChanged(nameof(CloudObjectCount));
+            OnPropertyChanged(nameof(HasCloudObjects));
+            CosStatusMessage = "COS 对象已删除";
+        }
+        catch (CosStorageException exception) { CosStatusMessage = exception.Message; }
+        catch (ArgumentException exception) { CosStatusMessage = exception.Message; }
+        catch (Exception) { CosStatusMessage = "删除 COS 对象失败，请检查密钥权限"; }
+        finally { IsCosBusy = false; }
+    }
+
+    [RelayCommand]
+    private async Task UploadSelectedTaskAsync()
+    {
+        var task = SelectedTask;
+        if (task is null || IsCosBusy || task.IsProcessing || string.IsNullOrWhiteSpace(task.OutputFilePath) || !File.Exists(task.OutputFilePath))
+        {
+            if (task is not null && !File.Exists(task.OutputFilePath)) task.Detail = "请先等待视频下载或本地处理完成";
+            return;
+        }
+        var operation = new CancellationTokenSource();
+        _localTaskCancellations[task] = operation;
+        IsCosBusy = true;
+        task.IsProcessing = true;
+        task.State = "上传中";
+        task.Detail = "正在将视频上传到腾讯云 COS";
+        task.ProgressPercent = 0;
+        try
+        {
+            var target = GetUploadTarget();
+            var progress = new Progress<TransferProgress>(value =>
+            {
+                if (value.TotalBytes is > 0)
+                    task.ProgressPercent = (int)Math.Clamp(Math.Round(value.BytesTransferred * 100d / value.TotalBytes.Value), 0, 100);
+            });
+            var lifetime = TimeSpan.FromHours(int.TryParse(SignedUrlHours, out var configuredHours) ? Math.Clamp(configuredHours, 1, 168) : 24);
+            var receipt = await _objectStorageProvider.UploadAsync(task.OutputFilePath, target, progress, operation.Token, lifetime).ConfigureAwait(true);
+            task.RemoteObjectKey = receipt.Key.Value;
+            task.ShareUrl = receipt.PlaybackUrl.ToString();
+            task.ShareUrlExpiresAt = receipt.ExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+            task.State = "已完成";
+            task.Detail = "COS 上传成功；分享链接已生成";
+            task.ProgressPercent = 100;
+            CosStatusMessage = $"上传完成，分享链接有效期 {lifetime.TotalHours:0} 小时";
+        }
+        catch (OperationCanceledException)
+        {
+            task.State = "已取消";
+            task.Detail = "COS 上传已取消；可重试同一视频";
+            CosStatusMessage = "COS 上传已取消";
+        }
+        catch (CosStorageException exception)
+        {
+            task.State = "失败";
+            task.Detail = exception.Message;
+            CosStatusMessage = exception.Message;
+        }
+        catch (Exception)
+        {
+            task.State = "失败";
+            task.Detail = "COS 上传失败；请检查桶设置、密钥和网络";
+            CosStatusMessage = task.Detail;
+        }
+        finally
+        {
+            task.IsProcessing = false;
+            _localTaskCancellations.Remove(task);
+            operation.Dispose();
+            IsCosBusy = false;
+        }
     }
 
     private async Task ProcessLocalFileAsync(VideoTaskItem task)
@@ -450,4 +677,27 @@ public partial class VideoTaskItem(string name, string source, string sourceType
     [ObservableProperty] private string _outputFilePath = "";
     [ObservableProperty] private int _progressPercent;
     [ObservableProperty] private bool _isProcessing;
+    [ObservableProperty] private string _remoteObjectKey = string.Empty;
+    [ObservableProperty] private string _shareUrl = string.Empty;
+    [ObservableProperty] private string? _shareUrlExpiresAt;
+    public bool HasShareUrl => !string.IsNullOrWhiteSpace(ShareUrl);
+    public bool HasShareUrlExpiresAt => !string.IsNullOrWhiteSpace(ShareUrlExpiresAt);
+    partial void OnShareUrlChanged(string value) => OnPropertyChanged(nameof(HasShareUrl));
+    partial void OnShareUrlExpiresAtChanged(string? value) => OnPropertyChanged(nameof(HasShareUrlExpiresAt));
+}
+
+public partial class CloudObjectItem(StoredCosObject storedObject) : ObservableObject
+{
+    public ObjectKey Key { get; } = storedObject.Key;
+    public string DisplayName { get; } = Path.GetFileName(storedObject.Key.Value);
+    public long SizeBytes { get; } = storedObject.SizeBytes;
+    public string SizeLabel { get; } = storedObject.SizeBytes >= 1024 * 1024
+        ? $"{storedObject.SizeBytes / 1024d / 1024d:0.0} MB"
+        : $"{storedObject.SizeBytes / 1024d:0} KB";
+    public string LastModified { get; } = storedObject.LastModified?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "时间未知";
+    public string Details { get; } = $"{(storedObject.SizeBytes >= 1024 * 1024 ? $"{storedObject.SizeBytes / 1024d / 1024d:0.0} MB" : $"{storedObject.SizeBytes / 1024d:0} KB")} · {storedObject.LastModified?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "时间未知"}";
+    [ObservableProperty] private string _playbackUrl = string.Empty;
+    [ObservableProperty] private string _linkExpiresAt = string.Empty;
+    public bool HasPlaybackUrl => !string.IsNullOrWhiteSpace(PlaybackUrl);
+    partial void OnPlaybackUrlChanged(string value) => OnPropertyChanged(nameof(HasPlaybackUrl));
 }

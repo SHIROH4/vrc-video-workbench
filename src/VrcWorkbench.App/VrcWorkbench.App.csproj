@@ -17,5 +17,6 @@
     <ProjectReference Include="..\VrcWorkbench.Application\VrcWorkbench.Application.csproj" />
     <ProjectReference Include="..\VrcWorkbench.Infrastructure\VrcWorkbench.Infrastructure.csproj" />
     <ProjectReference Include="..\VrcWorkbench.Media\VrcWorkbench.Media.csproj" />
+    <ProjectReference Include="..\VrcWorkbench.Storage.TencentCos\VrcWorkbench.Storage.TencentCos.csproj" />
   </ItemGroup>
 </Project>

@@ -13,11 +13,18 @@ public sealed class UserPreferencesStoreTests
         try
         {
             var store = new UserPreferencesStore(Path.Combine(root, "config", "preferences.json"));
-            var expected = new UserPreferences(VideoQuality.P720, 4);
+            var expected = new UserPreferences(VideoQuality.P720, 4)
+            {
+                CosBucket = "examplebucket-1250000000",
+                CosRegion = "ap-guangzhou",
+                CosKeyPrefix = "vrc-video-workbench",
+                SignedUrlHours = 72
+            };
 
             store.Save(expected);
 
             Assert.Equal(expected, store.Load());
+            Assert.DoesNotContain("SecretKey", File.ReadAllText(Path.Combine(root, "config", "preferences.json")));
             Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(Path.Combine(root, "config", "preferences.json"))!, "*.tmp"));
         }
         finally

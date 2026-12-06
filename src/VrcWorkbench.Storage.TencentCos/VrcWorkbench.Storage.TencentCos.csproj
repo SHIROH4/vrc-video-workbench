@@ -6,4 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Tencent.QCloud.Cos.Sdk" />
+    <ProjectReference Include="..\..\src\VrcWorkbench.Application\VrcWorkbench.Application.csproj" />
+    <ProjectReference Include="..\..\src\VrcWorkbench.Domain\VrcWorkbench.Domain.csproj" />
+  </ItemGroup>
 </Project>

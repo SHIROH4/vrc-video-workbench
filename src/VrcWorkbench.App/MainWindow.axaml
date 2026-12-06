@@ -101,20 +101,59 @@
               <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
                 <Button Content="取消" Command="{Binding CancelSelectedCommand}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
                 <Button Content="重试" Command="{Binding RetrySelectedCommand}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
+                <Button Content="上传到 COS" Command="{Binding UploadSelectedTaskCommand}" IsEnabled="{Binding !IsCosBusy}" Padding="12,7" CornerRadius="7" Background="#292A27" Foreground="White" />
               </StackPanel>
+              <TextBlock Text="{Binding SelectedTask.ShareUrlExpiresAt}" IsVisible="{Binding SelectedTask.HasShareUrlExpiresAt}" FontSize="10" Foreground="#555750" />
+              <TextBox Text="{Binding SelectedTask.ShareUrl}" IsReadOnly="True" IsVisible="{Binding SelectedTask.HasShareUrl}" TextWrapping="Wrap" FontSize="9" MinHeight="58" />
               <Border Height="1" Background="#ECEDE9" Margin="0,4" />
               <TextBlock Text="工作流" FontSize="12" FontWeight="SemiBold" Foreground="#555750" />
               <TextBlock Text="解析来源   →   媒体处理   →   云端上传" FontSize="10" Foreground="#858780" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
         </Grid>
-        <Border Grid.Row="1" IsVisible="{Binding IsLibrarySection}" Padding="22" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White">
-          <StackPanel Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Center">
-            <TextBlock Text="媒体库将在上传功能接入后显示云端媒体" FontSize="14" FontWeight="SemiBold" Foreground="#555750" HorizontalAlignment="Center" />
-            <TextBlock Text="你可以先从任务队列添加本地文件或视频链接。" FontSize="11" Foreground="#858780" HorizontalAlignment="Center" />
-          </StackPanel>
+        <Border Grid.Row="1" IsVisible="{Binding IsLibrarySection}" Padding="20" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White">
+          <Grid RowDefinitions="Auto,Auto,*" RowSpacing="12">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="4">
+                <TextBlock Text="COS 媒体库" FontSize="16" FontWeight="SemiBold" Foreground="#20211F" />
+                <TextBlock Text="{Binding CloudObjectCount}" FontSize="11" Foreground="#858780" />
+              </StackPanel>
+              <Button Grid.Column="1" Content="刷新对象" Command="{Binding RefreshCloudObjectsCommand}" IsEnabled="{Binding !IsCosBusy}" Padding="13,8" CornerRadius="8" Background="#E9EAE6" />
+            </Grid>
+            <TextBlock Grid.Row="1" Text="{Binding CosStatusMessage}" FontSize="11" Foreground="#666861" />
+            <Grid Grid.Row="2">
+              <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding CloudObjects}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:CloudObjectItem">
+                      <Border Padding="12" Margin="0,0,0,8" CornerRadius="9" Background="#FAFAF8">
+                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto">
+                          <StackPanel Spacing="3">
+                            <TextBlock Text="{Binding DisplayName}" FontSize="12" FontWeight="SemiBold" Foreground="#292A27" />
+                            <TextBlock Text="{Binding Key.Value}" FontSize="9" Foreground="#858780" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding Details}" FontSize="10" Foreground="#666861" />
+                          </StackPanel>
+                          <StackPanel Grid.Column="1" Grid.RowSpan="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Content="生成链接" Tag="{Binding}" Click="CreateCosLink_Click" Padding="10,7" CornerRadius="7" Background="#E9EAE6" />
+                            <Button Content="删除" Tag="{Binding}" Click="DeleteCosObject_Click" Padding="10,7" CornerRadius="7" Background="#F3E9E7" Foreground="#8B3A32" />
+                          </StackPanel>
+                          <TextBox Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding PlaybackUrl}" IsReadOnly="True" IsVisible="{Binding HasPlaybackUrl}" TextWrapping="Wrap" FontSize="9" Margin="0,8,0,0" />
+                          <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding LinkExpiresAt, StringFormat='链接有效至 {0}'}" IsVisible="{Binding HasPlaybackUrl}" FontSize="9" Foreground="#858780" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <StackPanel IsVisible="{Binding !HasCloudObjects}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
+                <TextBlock Text="媒体库为空" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="#555750" />
+                <TextBlock Text="先在设置中配置 COS，再从任务队列上传视频。" FontSize="11" HorizontalAlignment="Center" Foreground="#858780" />
+              </StackPanel>
+            </Grid>
+          </Grid>
         </Border>
-        <Border Grid.Row="1" IsVisible="{Binding IsSettingsSection}" Padding="24" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White" HorizontalAlignment="Left" Width="720">
+        <Border Grid.Row="1" IsVisible="{Binding IsSettingsSection}" Padding="24" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White" HorizontalAlignment="Left" Width="780">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Spacing="16">
             <StackPanel Spacing="4">
               <TextBlock Text="偏好设置" FontSize="16" FontWeight="SemiBold" Foreground="#20211F" />
@@ -134,6 +173,50 @@
             <StackPanel Spacing="5">
               <TextBlock Text="默认转码" FontSize="12" Foreground="#555750" />
               <TextBlock Text="MP4 · H.264 · AAC" FontSize="12" Foreground="#20211F" />
+            </StackPanel>
+            <Border Height="1" Background="#ECEDE9" />
+            <StackPanel Spacing="10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="腾讯云 COS" FontSize="14" FontWeight="SemiBold" Foreground="#20211F" />
+                <TextBlock Text="密钥只写入 Windows 凭据管理器；Bucket、Region 和路径前缀保存在本机设置中。建议使用最小权限子账号。" FontSize="10" Foreground="#858780" TextWrapping="Wrap" />
+              </StackPanel>
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Bucket（含 APPID）" FontSize="10" Foreground="#666861" />
+                  <TextBox Text="{Binding CosBucket}" PlaceholderText="examplebucket-1250000000" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="Region" FontSize="10" Foreground="#666861" />
+                  <TextBox Text="{Binding CosRegion}" PlaceholderText="ap-guangzhou" />
+                </StackPanel>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="对象路径前缀" FontSize="10" Foreground="#666861" />
+                  <TextBox Text="{Binding CosKeyPrefix}" PlaceholderText="vrc-video-workbench" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="链接有效期" FontSize="10" Foreground="#666861" />
+                  <ComboBox ItemsSource="{Binding SignedUrlHoursOptions}" SelectedItem="{Binding SignedUrlHours}" MinWidth="92" />
+                </StackPanel>
+                <Button Grid.Column="2" Content="保存桶设置" Command="{Binding SaveCosSettingsCommand}" VerticalAlignment="Bottom" Padding="12,8" CornerRadius="7" Background="#E9EAE6" />
+              </Grid>
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="SecretId" FontSize="10" Foreground="#666861" />
+                  <TextBox Text="{Binding SecretIdInput, Mode=TwoWay}" PlaceholderText="输入后保存到凭据管理器" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="SecretKey" FontSize="10" Foreground="#666861" />
+                  <TextBox Text="{Binding SecretKeyInput, Mode=TwoWay}" PasswordChar="●" />
+                </StackPanel>
+              </Grid>
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="保存密钥" Command="{Binding SaveCosCredentialsCommand}" Padding="12,8" CornerRadius="7" Background="#292A27" Foreground="White" />
+                <Button Content="验证连接" Command="{Binding ValidateCosConnectionCommand}" IsEnabled="{Binding !IsCosBusy}" Padding="12,8" CornerRadius="7" Background="#E9EAE6" />
+                <Button Content="删除已存密钥" Command="{Binding RemoveCosCredentialsCommand}" Padding="12,8" CornerRadius="7" Background="#F3E9E7" Foreground="#8B3A32" />
+                <TextBlock Text="{Binding CosStatusMessage}" FontSize="10" Foreground="#666861" VerticalAlignment="Center" TextWrapping="Wrap" />
+              </StackPanel>
             </StackPanel>
             <Border Height="1" Background="#ECEDE9" />
             <Grid ColumnDefinitions="*,Auto">
@@ -164,6 +247,7 @@
             </ItemsControl>
             <TextBlock Text="{Binding ToolDiagnostics}" FontSize="10" Foreground="#858780" TextWrapping="Wrap" />
           </StackPanel>
+          </ScrollViewer>
         </Border>
       </Grid>
     </Grid>
