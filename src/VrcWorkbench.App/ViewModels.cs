@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using VrcWorkbench.Application;
 using VrcWorkbench.Domain.Media;
 using VrcWorkbench.Domain.Storage;
+using VrcWorkbench.Infrastructure;
 using VrcWorkbench.Infrastructure.MediaTools;
 using VrcWorkbench.Media;
 using VrcWorkbench.Storage.TencentCos;
@@ -19,17 +20,23 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly IUserPreferencesStore _preferencesStore;
     private readonly ICredentialStore _credentialStore;
     private readonly IObjectStorageProvider _objectStorageProvider;
+    private readonly IMediaTaskStore _taskStore;
+    private readonly MediaCacheCleanupService _cacheCleanup;
     private readonly Func<MediaToolManifest, Task<bool>> _licenseConsent;
     private CancellationTokenSource? _toolOperationCancellation;
     private readonly Dictionary<VideoTaskItem, CancellationTokenSource> _localTaskCancellations = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Task, byte> _backgroundOperations = new();
     private readonly SemaphoreSlim _transcodeGate = new(1, 1);
     private readonly SemaphoreSlim _probeGate = new(2, 2);
     private readonly DynamicConcurrencyLimiter _downloadGate;
     private readonly string _downloadsRoot;
+    private bool _isShuttingDown;
+    private bool _isInitialized;
 
     public MainWindowViewModel(IMediaToolInstaller toolInstaller, MediaToolReleaseCatalog releaseCatalog,
         IMediaProcessor mediaProcessor, IMediaResolver mediaResolver, IUserPreferencesStore preferencesStore,
-        IObjectStorageProvider objectStorageProvider, ICredentialStore credentialStore, string downloadsRoot,
+        IObjectStorageProvider objectStorageProvider, ICredentialStore credentialStore, IMediaTaskStore taskStore,
+        MediaCacheCleanupService cacheCleanup, string downloadsRoot,
         Func<MediaToolManifest, Task<bool>> licenseConsent)
     {
         _toolInstaller = toolInstaller;
@@ -39,6 +46,8 @@ public partial class MainWindowViewModel : ObservableObject
         _preferencesStore = preferencesStore;
         _objectStorageProvider = objectStorageProvider;
         _credentialStore = credentialStore;
+        _taskStore = taskStore;
+        _cacheCleanup = cacheCleanup;
         _downloadsRoot = downloadsRoot;
         var preferences = preferencesStore.Load().EnsureValid();
         _downloadGate = new DynamicConcurrencyLimiter(preferences.MaxConcurrentDownloads);
@@ -90,6 +99,53 @@ public partial class MainWindowViewModel : ObservableObject
     public bool IsLibrarySection => CurrentSection == "媒体库";
     public bool IsSettingsSection => CurrentSection == "设置";
 
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        if (_isInitialized) return;
+        _isInitialized = true;
+        try
+        {
+            await _taskStore.InitializeAsync(cancellationToken).ConfigureAwait(true);
+            var snapshots = await _taskStore.GetAllAsync(cancellationToken).ConfigureAwait(true);
+            foreach (var snapshot in snapshots)
+            {
+                var task = RestoreTask(snapshot);
+                Tasks.Add(task);
+                if (WasInterrupted(snapshot.State))
+                {
+                    task.State = "中断待重试";
+                    task.Detail = $"应用上次未正常结束；上次阶段：{snapshot.State}。可重试任务，已完成的本地输出会保留";
+                    await PersistTaskAsync(task, cancellationToken).ConfigureAwait(true);
+                }
+                else if (!string.IsNullOrWhiteSpace(task.OutputFilePath) && !File.Exists(task.OutputFilePath) &&
+                         snapshot.State is "已下载" or "已就绪")
+                {
+                    task.State = "需要重新处理";
+                    task.Detail = "本地结果文件已不存在；重试后重新下载或处理";
+                    await PersistTaskAsync(task, cancellationToken).ConfigureAwait(true);
+                }
+            }
+            SelectedTask = Tasks.FirstOrDefault();
+            RefreshCounters();
+            StatusMessage = Tasks.Count == 0 ? "就绪" : $"已恢复 {Tasks.Count} 条任务记录";
+        }
+        catch (Exception)
+        {
+            StatusMessage = "无法读取本机任务历史；新任务仍可继续处理";
+        }
+    }
+
+    public async Task ShutdownAsync()
+    {
+        if (_isShuttingDown) return;
+        _isShuttingDown = true;
+        _toolOperationCancellation?.Cancel();
+        foreach (var cancellation in _localTaskCancellations.Values) cancellation.Cancel();
+        var running = _backgroundOperations.Keys.ToArray();
+        try { await Task.WhenAll(running).WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(true); }
+        catch (Exception) { }
+    }
+
     partial void OnCurrentSectionChanged(string value)
     {
         OnPropertyChanged(nameof(IsTasksSection));
@@ -106,22 +162,27 @@ public partial class MainWindowViewModel : ObservableObject
         SavePreferences();
     }
 
-    public void AddFiles(IEnumerable<string> paths)
+    public async Task AddFilesAsync(IEnumerable<string> paths)
     {
+        if (_isShuttingDown) return;
         foreach (var path in paths.Where(File.Exists))
         {
+            if (Tasks.Count >= 200) { StatusMessage = "任务列表已达到 200 项上限，请先清理历史记录"; break; }
             var task = new VideoTaskItem(Path.GetFileName(path), path, "本地文件", "探测中", "正在读取媒体信息");
             Tasks.Insert(0, task);
             SelectedTask ??= task;
-            _ = ProcessLocalFileAsync(task);
+            await PersistTaskAsync(task).ConfigureAwait(true);
+            StartBackgroundOperation(() => ProcessLocalFileAsync(task));
         }
         RefreshCounters();
         if (Tasks.Count > 0) StatusMessage = "文件已加入任务队列";
     }
 
     [RelayCommand]
-    private void AddUrl()
+    private async Task AddUrlAsync()
     {
+        if (_isShuttingDown) return;
+        if (Tasks.Count >= 200) { StatusMessage = "任务列表已达到 200 项上限，请先清理历史记录"; return; }
         if (!Uri.TryCreate(SourceUrl.Trim(), UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
@@ -145,46 +206,89 @@ public partial class MainWindowViewModel : ObservableObject
         SourceUrl = string.Empty;
         StatusMessage = "链接已加入任务队列";
         RefreshCounters();
-        _ = ProcessOnlineFileAsync(task);
+        await PersistTaskAsync(task).ConfigureAwait(true);
+        StartBackgroundOperation(() => ProcessOnlineFileAsync(task));
     }
 
     [RelayCommand]
     private void Navigate(string section) => CurrentSection = section;
 
     [RelayCommand]
-    private void CancelSelected()
+    private async Task CancelSelectedAsync()
     {
-        if (SelectedTask is null) return;
+        if (SelectedTask is null || !SelectedTask.IsProcessing) return;
         if (_localTaskCancellations.TryGetValue(SelectedTask, out var cancellation))
         {
             SelectedTask.Detail = "正在取消媒体处理…";
             cancellation.Cancel();
+            await PersistTaskAsync(SelectedTask).ConfigureAwait(true);
             return;
         }
-        SelectedTask.State = "已取消";
-        SelectedTask.Detail = "任务已取消";
-        StatusMessage = "任务已取消";
     }
 
     [RelayCommand]
-    private void RetrySelected()
+    private async Task RetrySelectedAsync()
     {
-        if (SelectedTask is null) return;
-        if (SelectedTask.SourceType == "本地文件" && File.Exists(SelectedTask.Source))
+        if (SelectedTask is null || SelectedTask.IsProcessing || _isShuttingDown) return;
+        if (Tasks.Count(task => task.IsProcessing) >= 10) { StatusMessage = "当前运行任务较多，请稍后再重试"; return; }
+        var selectedTask = SelectedTask;
+        if (File.Exists(selectedTask.OutputFilePath) && ShouldRetryUpload(selectedTask))
         {
-            _ = ProcessLocalFileAsync(SelectedTask);
+            await UploadSelectedTaskAsync().ConfigureAwait(true);
             return;
         }
-        if (SelectedTask.SourceType == "在线视频")
+        if (selectedTask.State == "中断待重试" && selectedTask.SourceType == "在线视频" &&
+            File.Exists(selectedTask.OutputFilePath) && selectedTask.Detail.Contains("上次阶段：", StringComparison.Ordinal) &&
+            (selectedTask.Detail.Contains("探测中", StringComparison.Ordinal) ||
+             selectedTask.Detail.Contains("排队转码", StringComparison.Ordinal) ||
+             selectedTask.Detail.Contains("转码中", StringComparison.Ordinal)))
         {
-            SelectedTask.State = "等待中";
-            SelectedTask.Detail = "已重新加入下载队列";
-            _ = ProcessOnlineFileAsync(SelectedTask);
+            var interruptedTask = selectedTask;
+            PrepareRetry(interruptedTask);
+            await PersistTaskAsync(interruptedTask).ConfigureAwait(true);
+            StartBackgroundOperation(() => ProcessExistingMediaAsync(interruptedTask, interruptedTask.OutputFilePath));
             return;
         }
-        SelectedTask.State = "等待中";
-        SelectedTask.Detail = "已重新加入队列";
-        StatusMessage = "任务已重新排队";
+        if (selectedTask.State == "失败" && selectedTask.SourceType == "在线视频" &&
+            File.Exists(selectedTask.OutputFilePath) && selectedTask.Detail.StartsWith("媒体处理失败", StringComparison.Ordinal))
+        {
+            var failedTask = selectedTask;
+            PrepareRetry(failedTask);
+            await PersistTaskAsync(failedTask).ConfigureAwait(true);
+            StartBackgroundOperation(() => ProcessExistingMediaAsync(failedTask, failedTask.OutputFilePath));
+            return;
+        }
+        if (selectedTask.SourceType == "本地文件" && File.Exists(selectedTask.Source))
+        {
+            var task = selectedTask;
+            PrepareRetry(task);
+            await PersistTaskAsync(task).ConfigureAwait(true);
+            StartBackgroundOperation(() => ProcessLocalFileAsync(task));
+            return;
+        }
+        if (selectedTask.SourceType == "在线视频")
+        {
+            var task = selectedTask;
+            task.State = "等待中";
+            task.Detail = "已重新加入下载队列";
+            PrepareRetry(task);
+            await PersistTaskAsync(task).ConfigureAwait(true);
+            StartBackgroundOperation(() => ProcessOnlineFileAsync(task));
+            return;
+        }
+        if (selectedTask.SourceType == "本地文件")
+        {
+            selectedTask.State = "失败";
+            selectedTask.Detail = "原始文件已不存在，无法重新处理";
+            StatusMessage = selectedTask.Detail;
+        }
+        else
+        {
+            selectedTask.State = "等待中";
+            selectedTask.Detail = "已重新加入队列";
+            StatusMessage = "任务已重新排队";
+        }
+        await PersistTaskAsync(selectedTask).ConfigureAwait(true);
     }
 
     private async Task ProcessOnlineFileAsync(VideoTaskItem task)
@@ -198,22 +302,32 @@ public partial class MainWindowViewModel : ObservableObject
         task.IsProcessing = true;
         try
         {
-            using var lease = await _downloadGate.AcquireAsync(operation.Token).ConfigureAwait(true);
-            task.State = "解析中";
-            task.Detail = "正在读取标题、时长和可用画质";
-            var source = MediaSource.FromHttpUrl(task.Source);
-            var resolved = await _mediaResolver.ResolveAsync(source, task.Quality, null, operation.Token).ConfigureAwait(true);
-            task.Name = resolved.Metadata.Title ?? new Uri(task.Source).Host;
-            task.MediaSummary = FormatOnlineSummary(resolved);
-            task.Detail = "信息已解析，正在下载视频";
-            task.State = "下载中";
-            var progress = new Progress<double>(value => task.ProgressPercent = (int)Math.Round(value * 100));
-            var downloadedPath = await _mediaResolver.DownloadAsync(resolved, _downloadsRoot, progress, operation.Token).ConfigureAwait(true);
+            await PersistTaskAsync(task, operation.Token).ConfigureAwait(true);
+            string downloadedPath;
+            using (await _downloadGate.AcquireAsync(operation.Token).ConfigureAwait(true))
+            {
+                task.State = "解析中";
+                task.Detail = "正在读取标题、时长和可用画质";
+                await PersistTaskAsync(task, operation.Token).ConfigureAwait(true);
+                var source = MediaSource.FromHttpUrl(task.Source);
+                var resolved = await _mediaResolver.ResolveAsync(source, task.Quality, null, operation.Token).ConfigureAwait(true);
+                task.Name = resolved.Metadata.Title ?? new Uri(task.Source).Host;
+                task.MediaSummary = FormatOnlineSummary(resolved);
+                task.Detail = "信息已解析，正在下载视频";
+                task.State = "下载中";
+                await PersistTaskAsync(task, operation.Token).ConfigureAwait(true);
+                var progress = new Progress<double>(value => task.ProgressPercent = (int)Math.Round(value * 100));
+                downloadedPath = await _mediaResolver.DownloadAsync(resolved, _downloadsRoot, progress, operation.Token).ConfigureAwait(true);
+            }
             task.OutputFilePath = downloadedPath;
-            task.State = "已下载";
-            task.Detail = "下载完成；文件已保存，后续可进行格式处理和上传";
+            task.State = "探测中";
+            task.Detail = "下载完成，正在验证 VRChat 播放兼容性";
+            await PersistTaskAsync(task, operation.Token).ConfigureAwait(true);
+            await PrepareMediaOutputAsync(task, downloadedPath, operation.Token).ConfigureAwait(true);
+            task.State = "已就绪";
+            task.Detail = "下载和媒体格式处理完成；可上传到 COS";
             task.ProgressPercent = 100;
-            StatusMessage = "在线视频下载完成";
+            StatusMessage = "在线视频已准备就绪";
         }
         catch (OperationCanceledException)
         {
@@ -227,18 +341,27 @@ public partial class MainWindowViewModel : ObservableObject
             task.Detail = exception.Message;
             StatusMessage = "在线视频处理失败";
         }
+        catch (MediaProcessingException exception)
+        {
+            task.State = "失败";
+            task.Detail = $"媒体处理失败：{exception.Message}";
+            StatusMessage = "在线视频格式处理失败";
+        }
         catch (Exception exception)
         {
             task.State = "失败";
             task.Detail = exception is TimeoutException
                 ? "解析或下载超时，请检查网络连接后重试"
-                : "在线视频处理失败，请检查网络和 yt-dlp 安装状态";
+                : exception is IOException or UnauthorizedAccessException
+                    ? "下载文件无法写入；请检查磁盘空间和下载目录权限"
+                    : "在线视频处理失败，请检查网络和 yt-dlp 安装状态";
             StatusMessage = "在线视频处理失败";
         }
         finally
         {
             task.IsProcessing = false;
             _localTaskCancellations.Remove(task);
+            await PersistTaskAsync(task).ConfigureAwait(true);
             operation.Dispose();
         }
     }
@@ -347,6 +470,7 @@ public partial class MainWindowViewModel : ObservableObject
         {
             var target = GetUploadTarget();
             SavePreferences();
+            using var networkLease = await _downloadGate.AcquireAsync().ConfigureAwait(true);
             await _objectStorageProvider.ValidateConnectionAsync(target, CancellationToken.None).ConfigureAwait(true);
             CosStatusMessage = "连接成功；COS 桶和凭据可用";
         }
@@ -365,6 +489,7 @@ public partial class MainWindowViewModel : ObservableObject
         {
             var target = GetUploadTarget();
             SavePreferences();
+            using var networkLease = await _downloadGate.AcquireAsync().ConfigureAwait(true);
             var objects = await _objectStorageProvider.ListObjectsAsync(target, 100, CancellationToken.None).ConfigureAwait(true);
             CloudObjects.Clear();
             foreach (var item in objects) CloudObjects.Add(new CloudObjectItem(item));
@@ -400,6 +525,7 @@ public partial class MainWindowViewModel : ObservableObject
         IsCosBusy = true;
         try
         {
+            using var networkLease = await _downloadGate.AcquireAsync().ConfigureAwait(true);
             await _objectStorageProvider.DeleteAsync(GetUploadTarget(), item.Key, CancellationToken.None).ConfigureAwait(true);
             CloudObjects.Remove(item);
             OnPropertyChanged(nameof(CloudObjectCount));
@@ -410,6 +536,42 @@ public partial class MainWindowViewModel : ObservableObject
         catch (ArgumentException exception) { CosStatusMessage = exception.Message; }
         catch (Exception) { CosStatusMessage = "删除 COS 对象失败，请检查密钥权限"; }
         finally { IsCosBusy = false; }
+    }
+
+    [RelayCommand]
+    private async Task CleanTemporaryCacheAsync()
+    {
+        if (Tasks.Any(task => task.IsProcessing))
+        {
+            StatusMessage = "有任务正在运行；全部结束后再清理临时文件";
+            return;
+        }
+        var protectedPaths = Tasks.SelectMany(task => new[] { task.Source, task.OutputFilePath })
+            .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = await _cacheCleanup.CleanTemporaryFilesAsync(protectedPaths).ConfigureAwait(true);
+        StatusMessage = result.FilesDeleted == 0
+            ? "没有可清理的临时文件"
+            : $"已清理 {result.FilesDeleted} 个临时文件，释放 {result.BytesReclaimed / 1024d / 1024d:0.0} MB";
+    }
+
+    [RelayCommand]
+    private async Task ClearCompletedHistoryAsync()
+    {
+        var completed = Tasks.Where(task => !task.IsProcessing && (task.State is "已完成" or "已取消" or "失败")).ToArray();
+        try
+        {
+            foreach (var task in completed)
+            {
+                await _taskStore.DeleteAsync(task.Id).ConfigureAwait(true);
+                Tasks.Remove(task);
+                Library.Remove(task);
+            }
+        }
+        catch (Exception) { StatusMessage = "无法清理全部已完成任务记录；未清理的任务仍保留在列表中"; return; }
+        if (completed.Contains(SelectedTask)) SelectedTask = Tasks.FirstOrDefault();
+        RefreshCounters();
+        StatusMessage = completed.Length == 0 ? "没有可清理的已结束任务" : $"已清理 {completed.Length} 条任务记录；本地视频文件保留";
     }
 
     [RelayCommand]
@@ -430,6 +592,10 @@ public partial class MainWindowViewModel : ObservableObject
         task.ProgressPercent = 0;
         try
         {
+            await PersistTaskAsync(task, operation.Token).ConfigureAwait(true);
+            task.Detail = "等待可用的网络并发槽位";
+            await PersistTaskAsync(task, operation.Token).ConfigureAwait(true);
+            using var networkLease = await _downloadGate.AcquireAsync(operation.Token).ConfigureAwait(true);
             var target = GetUploadTarget();
             var progress = new Progress<TransferProgress>(value =>
             {
@@ -445,6 +611,7 @@ public partial class MainWindowViewModel : ObservableObject
             task.Detail = "COS 上传成功；分享链接已生成";
             task.ProgressPercent = 100;
             CosStatusMessage = $"上传完成，分享链接有效期 {lifetime.TotalHours:0} 小时";
+            if (!Library.Contains(task)) Library.Insert(0, task);
         }
         catch (OperationCanceledException)
         {
@@ -461,7 +628,7 @@ public partial class MainWindowViewModel : ObservableObject
         catch (Exception)
         {
             task.State = "失败";
-            task.Detail = "COS 上传失败；请检查桶设置、密钥和网络";
+            task.Detail = "COS 上传失败；请检查文件是否仍存在、磁盘状态和桶设置";
             CosStatusMessage = task.Detail;
         }
         finally
@@ -470,12 +637,16 @@ public partial class MainWindowViewModel : ObservableObject
             _localTaskCancellations.Remove(task);
             operation.Dispose();
             IsCosBusy = false;
+            await PersistTaskAsync(task).ConfigureAwait(true);
         }
     }
 
     private async Task ProcessLocalFileAsync(VideoTaskItem task)
+        => await ProcessExistingMediaAsync(task, task.Source).ConfigureAwait(true);
+
+    private async Task ProcessExistingMediaAsync(VideoTaskItem task, string mediaPath)
     {
-        if (_localTaskCancellations.ContainsKey(task)) return;
+        if (_isShuttingDown || _localTaskCancellations.ContainsKey(task)) return;
         var operation = new CancellationTokenSource();
         _localTaskCancellations.Add(task, operation);
         task.State = "探测中";
@@ -484,47 +655,15 @@ public partial class MainWindowViewModel : ObservableObject
         task.IsProcessing = true;
         try
         {
-            await _probeGate.WaitAsync(operation.Token).ConfigureAwait(true);
-            MediaProbeResult probe;
-            try
-            {
-                probe = await _mediaProcessor.ProbeDetailedAsync(task.Source, operation.Token).ConfigureAwait(true);
-            }
-            finally
-            {
-                _probeGate.Release();
-            }
-            task.MediaSummary = FormatMediaSummary(probe);
-            if (probe.IsCompatible)
-            {
-                task.OutputFilePath = task.Source;
-                task.State = "已就绪";
-                task.Detail = "文件已符合目标格式，无需转码";
-                task.ProgressPercent = 100;
-                StatusMessage = "本地视频探测完成";
-                return;
-            }
-
-            task.State = "排队转码";
-            task.Detail = "视频与目标播放格式不兼容，等待转码资源";
-            await _transcodeGate.WaitAsync(operation.Token).ConfigureAwait(true);
-            try
-            {
-                task.State = "转码中";
-                task.Detail = "正在生成 MP4 · H.264 · AAC 文件";
-                var progress = new Progress<double>(value => task.ProgressPercent = (int)Math.Round(value * 100));
-                var processed = await _mediaProcessor.ProcessAsync(task.Source, new TranscodeProfile(), progress, operation.Token, probe).ConfigureAwait(true);
-                task.OutputFilePath = processed.FilePath;
-                task.MediaSummary = FormatMetadata(processed.Metadata);
-                task.State = "已就绪";
-                task.Detail = "转码和输出校验完成；源文件未修改";
-                task.ProgressPercent = 100;
-                StatusMessage = "本地视频处理完成";
-            }
-            finally
-            {
-                _transcodeGate.Release();
-            }
+            await PersistTaskAsync(task, operation.Token).ConfigureAwait(true);
+            var outputPath = await PrepareMediaOutputAsync(task, mediaPath, operation.Token).ConfigureAwait(true);
+            task.OutputFilePath = outputPath;
+            task.State = "已就绪";
+            task.Detail = outputPath.Equals(mediaPath, StringComparison.OrdinalIgnoreCase)
+                ? "文件已符合目标格式，无需转码"
+                : "转码和输出校验完成；源文件未修改";
+            task.ProgressPercent = 100;
+            StatusMessage = task.SourceType == "在线视频" ? "在线视频已准备就绪" : "本地视频处理完成";
         }
         catch (OperationCanceledException)
         {
@@ -535,7 +674,7 @@ public partial class MainWindowViewModel : ObservableObject
         catch (MediaProcessingException exception)
         {
             task.State = "失败";
-            task.Detail = exception.Message;
+            task.Detail = $"媒体处理失败：{exception.Message}";
             StatusMessage = "本地视频处理失败";
         }
         catch (Exception exception)
@@ -543,15 +682,55 @@ public partial class MainWindowViewModel : ObservableObject
             task.State = "失败";
             task.Detail = exception is FileNotFoundException
                 ? "找不到本地视频文件，请确认文件仍在原位置"
-                : "媒体处理失败，请检查 FFmpeg 安装状态和磁盘空间";
+                : exception is IOException or UnauthorizedAccessException
+                    ? "无法读取或写入媒体文件；请检查磁盘空间和文件权限"
+                    : "媒体处理失败，请检查 FFmpeg 安装状态和磁盘空间";
             StatusMessage = "本地视频处理失败";
         }
         finally
         {
             task.IsProcessing = false;
             _localTaskCancellations.Remove(task);
+            await PersistTaskAsync(task).ConfigureAwait(true);
             operation.Dispose();
         }
+    }
+
+    private async Task<string> PrepareMediaOutputAsync(VideoTaskItem task, string mediaPath,
+        CancellationToken cancellationToken)
+    {
+        task.State = "探测中";
+        task.Detail = "正在读取媒体信息并检查播放兼容性";
+        task.OutputFilePath = mediaPath;
+        await PersistTaskAsync(task, cancellationToken).ConfigureAwait(true);
+        await _probeGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        MediaProbeResult probe;
+        try
+        {
+            probe = await _mediaProcessor.ProbeDetailedAsync(mediaPath, cancellationToken).ConfigureAwait(true);
+        }
+        finally { _probeGate.Release(); }
+        task.MediaSummary = FormatMediaSummary(probe);
+        await PersistTaskAsync(task, cancellationToken).ConfigureAwait(true);
+        if (probe.IsCompatible) return mediaPath;
+
+        task.State = "排队转码";
+        task.Detail = "视频与目标播放格式不兼容，等待转码资源";
+        await PersistTaskAsync(task, cancellationToken).ConfigureAwait(true);
+        await _transcodeGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        try
+        {
+            task.State = "转码中";
+            task.Detail = "正在生成 MP4 · H.264 · AAC 文件";
+            await PersistTaskAsync(task, cancellationToken).ConfigureAwait(true);
+            var progress = new Progress<double>(value => task.ProgressPercent = (int)Math.Round(value * 100));
+            var processed = await _mediaProcessor.ProcessAsync(mediaPath, new TranscodeProfile(), progress,
+                cancellationToken, probe).ConfigureAwait(true);
+            task.MediaSummary = FormatMetadata(processed.Metadata);
+            task.OutputFilePath = processed.FilePath;
+            return processed.FilePath;
+        }
+        finally { _transcodeGate.Release(); }
     }
 
     private static string FormatMediaSummary(MediaProbeResult probe) =>
@@ -654,6 +833,62 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(TaskCount));
         OnPropertyChanged(nameof(HasTasks));
     }
+
+    private void StartBackgroundOperation(Func<Task> operation)
+    {
+        var task = operation();
+        _backgroundOperations.TryAdd(task, 0);
+        _ = task.ContinueWith(completed => _backgroundOperations.TryRemove(completed, out _),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private async Task PersistTaskAsync(VideoTaskItem task, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _taskStore.SaveAsync(new MediaTaskSnapshot(task.Id, task.CreatedAt, task.Name, task.Source,
+                task.SourceType, task.State, task.Detail, task.MediaSummary, task.OutputFilePath,
+                task.ProgressPercent, task.Quality, task.RemoteObjectKey, task.ShareUrl, task.ShareUrlExpiresAt),
+                cancellationToken).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception) { ToolDiagnostics = "任务仍可继续处理，但任务历史暂时无法保存到本机数据库。"; }
+    }
+
+    private static VideoTaskItem RestoreTask(MediaTaskSnapshot snapshot)
+    {
+        var task = new VideoTaskItem(snapshot.Name, snapshot.Source, snapshot.SourceType, snapshot.State, snapshot.Detail)
+        {
+            Id = snapshot.Id,
+            CreatedAt = snapshot.CreatedAt,
+            Quality = snapshot.Quality,
+            MediaSummary = snapshot.MediaSummary ?? string.Empty,
+            OutputFilePath = snapshot.OutputFilePath ?? string.Empty,
+            ProgressPercent = snapshot.ProgressPercent,
+            RemoteObjectKey = snapshot.RemoteObjectKey ?? string.Empty,
+            ShareUrl = snapshot.ShareUrl ?? string.Empty,
+            ShareUrlExpiresAt = snapshot.ShareUrlExpiresAt
+        };
+        return task;
+    }
+
+    private static bool WasInterrupted(string state) => state is
+        "等待中" or "等待下载资源" or "解析中" or "下载中" or "探测中" or "排队转码" or "转码中" or "上传中" or "正在取消媒体处理…";
+
+    private static void PrepareRetry(VideoTaskItem task)
+    {
+        task.State = "等待中";
+        task.Detail = "已重新加入任务队列";
+        task.ProgressPercent = 0;
+        task.ShareUrl = string.Empty;
+        task.ShareUrlExpiresAt = null;
+        task.RemoteObjectKey = string.Empty;
+    }
+
+    private static bool ShouldRetryUpload(VideoTaskItem task) =>
+        task.State == "失败" && task.Detail.StartsWith("COS 上传失败", StringComparison.Ordinal) ||
+        task.State == "已取消" && task.Detail.StartsWith("COS 上传已取消", StringComparison.Ordinal) ||
+        task.State == "中断待重试" && task.Detail.Contains("上次阶段：上传中", StringComparison.Ordinal);
 }
 
 public partial class MediaToolItem(string id, string name, string status) : ObservableObject
@@ -667,6 +902,8 @@ public partial class MediaToolItem(string id, string name, string status) : Obse
 
 public partial class VideoTaskItem(string name, string source, string sourceType, string state, string detail) : ObservableObject
 {
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
     [ObservableProperty] private string _name = name;
     public string Source { get; } = source;
     public string SourceType { get; } = sourceType;
@@ -682,7 +919,18 @@ public partial class VideoTaskItem(string name, string source, string sourceType
     [ObservableProperty] private string? _shareUrlExpiresAt;
     public bool HasShareUrl => !string.IsNullOrWhiteSpace(ShareUrl);
     public bool HasShareUrlExpiresAt => !string.IsNullOrWhiteSpace(ShareUrlExpiresAt);
-    partial void OnShareUrlChanged(string value) => OnPropertyChanged(nameof(HasShareUrl));
+    public bool HasOutputFile => !string.IsNullOrWhiteSpace(OutputFilePath) && File.Exists(OutputFilePath);
+    public bool HasResultToCopy => HasShareUrl || HasOutputFile;
+    partial void OnOutputFilePathChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasOutputFile));
+        OnPropertyChanged(nameof(HasResultToCopy));
+    }
+    partial void OnShareUrlChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasShareUrl));
+        OnPropertyChanged(nameof(HasResultToCopy));
+    }
     partial void OnShareUrlExpiresAtChanged(string? value) => OnPropertyChanged(nameof(HasShareUrlExpiresAt));
 }
 

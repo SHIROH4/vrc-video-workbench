@@ -1,5 +1,7 @@
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
+using System.Diagnostics;
 using VrcWorkbench.App.ViewModels;
 using VrcWorkbench.Infrastructure;
 using VrcWorkbench.Infrastructure.MediaTools;
@@ -19,6 +21,7 @@ public partial class MainWindow : Window
         var toolInstaller = new MediaToolInstaller(downloadClient, toolsRoot);
         var processingRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VrcVideoWorkbench", "processing");
         var appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VrcVideoWorkbench");
+        var downloadsRoot = Path.Combine(appDataRoot, "downloads");
         var processRunner = new ExternalProcessRunner();
         var credentialStore = new WindowsCredentialStore();
         DataContext = new MainWindowViewModel(
@@ -29,8 +32,30 @@ public partial class MainWindow : Window
             new UserPreferencesStore(Path.Combine(appDataRoot, "preferences.json")),
             new TencentCosStorageProvider(credentialStore, new TencentCosSdkClientFactory()),
             credentialStore,
-            Path.Combine(appDataRoot, "downloads"),
+            new SqliteMediaTaskStore(Path.Combine(appDataRoot, "tasks.db")),
+            new MediaCacheCleanupService(downloadsRoot, processingRoot),
+            downloadsRoot,
             ShowLicenseConsentAsync);
+        Opened += async (_, _) =>
+        {
+            if (DataContext is MainWindowViewModel viewModel)
+                await viewModel.InitializeAsync().ConfigureAwait(true);
+        };
+    }
+
+    private bool _allowClose;
+    private bool _closeInProgress;
+
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        if (_allowClose) { base.OnClosing(e); return; }
+        e.Cancel = true;
+        if (_closeInProgress) return;
+        _closeInProgress = true;
+        if (DataContext is MainWindowViewModel viewModel)
+            await viewModel.ShutdownAsync().ConfigureAwait(true);
+        _allowClose = true;
+        Close();
     }
 
     private async void PickFiles_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -45,7 +70,30 @@ public partial class MainWindow : Window
             }]
         }).ConfigureAwait(true);
         if (DataContext is MainWindowViewModel viewModel)
-            viewModel.AddFiles(files.Select(file => file.TryGetLocalPath()).Where(path => path is not null)!);
+            await viewModel.AddFilesAsync(files.Select(file => file.TryGetLocalPath()).Where(path => path is not null)!)
+                .ConfigureAwait(true);
+    }
+
+    private async void CopyResult_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel { SelectedTask: { } task } viewModel) return;
+        var text = !string.IsNullOrWhiteSpace(task.ShareUrl) ? task.ShareUrl : task.OutputFilePath;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null) return;
+        try
+        {
+            await clipboard.SetTextAsync(text).ConfigureAwait(true);
+            viewModel.StatusMessage = "结果已复制到剪贴板";
+        }
+        catch (Exception) { viewModel.StatusMessage = "无法访问系统剪贴板；请手动复制结果"; }
+    }
+
+    private void OpenResult_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel { SelectedTask: { } task } viewModel || !File.Exists(task.OutputFilePath)) return;
+        try { Process.Start(new ProcessStartInfo { FileName = task.OutputFilePath, UseShellExecute = true }); }
+        catch (Exception) { viewModel.StatusMessage = "无法打开该视频文件；请检查默认播放器和文件权限"; }
     }
 
     private async void InstallTool_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

@@ -43,6 +43,41 @@ public sealed class UploadJobQueueTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => queue.EnqueueAsync(MediaSource.FromLocalFile("video.mp4")));
     }
 
+    [Fact]
+    public async Task Bounded_queue_applies_backpressure_when_worker_and_capacity_are_full()
+    {
+        var repository = new MemoryJobRepository();
+        var pipeline = new BlockingPipeline();
+        await using var queue = new UploadJobQueue(repository, pipeline, workerCount: 1, capacity: 1);
+        await queue.StartAsync();
+        await queue.EnqueueAsync(MediaSource.FromLocalFile("first.mp4"));
+        await pipeline.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await queue.EnqueueAsync(MediaSource.FromLocalFile("second.mp4"));
+        var third = queue.EnqueueAsync(MediaSource.FromLocalFile("third.mp4"));
+
+        Assert.False(third.IsCompleted);
+        pipeline.Release.SetResult();
+        await third.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task Cancel_running_job_persists_canceled_state()
+    {
+        var repository = new MemoryJobRepository();
+        var pipeline = new CancellablePipeline();
+        await using var queue = new UploadJobQueue(repository, pipeline, workerCount: 1);
+        await queue.StartAsync();
+        var jobId = await queue.EnqueueAsync(MediaSource.FromLocalFile("cancel-me.mp4"));
+        await pipeline.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(await queue.CancelAsync(jobId));
+        await pipeline.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(2);
+        while ((await repository.GetAsync(jobId, default))!.State != JobState.Canceled && DateTimeOffset.UtcNow < deadline)
+            await Task.Delay(10);
+        Assert.Equal(JobState.Canceled, (await repository.GetAsync(jobId, default))!.State);
+    }
+
     private sealed class MemoryJobRepository : IJobRepository
     {
         private readonly ConcurrentDictionary<Guid, UploadJob> _jobs = new();
@@ -69,5 +104,36 @@ public sealed class UploadJobQueueTests
     private sealed class NoopPipeline : IUploadPipeline
     {
         public Task ExecuteAsync(UploadJob job, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class BlockingPipeline : IUploadPipeline
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task ExecuteAsync(UploadJob job, CancellationToken cancellationToken)
+        {
+            if (!Started.Task.IsCompleted)
+            {
+                Started.SetResult();
+                await Release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            job.TransitionTo(JobState.Probing);
+            job.TransitionTo(JobState.Completed);
+        }
+    }
+
+    private sealed class CancellablePipeline : IUploadPipeline
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task ExecuteAsync(UploadJob job, CancellationToken cancellationToken)
+        {
+            job.TransitionTo(JobState.Probing);
+            Started.SetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false); }
+            finally { Stopped.TrySetResult(); }
+        }
     }
 }

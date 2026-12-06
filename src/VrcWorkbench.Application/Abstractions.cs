@@ -25,6 +25,9 @@ public sealed record UserPreferences(VideoQuality Quality = VideoQuality.P1080, 
 }
 
 public sealed record StoredCosObject(ObjectKey Key, long SizeBytes, DateTimeOffset? LastModified);
+public sealed record MediaTaskSnapshot(Guid Id, DateTimeOffset CreatedAt, string Name, string Source,
+    string SourceType, string State, string Detail, string? MediaSummary, string? OutputFilePath,
+    int ProgressPercent, VideoQuality Quality, string? RemoteObjectKey, string? ShareUrl, string? ShareUrlExpiresAt);
 public sealed record ProcessedMedia(string FilePath, MediaMetadata Metadata, bool WasTranscoded);
 public sealed record MediaStreamInfo(int Index, string CodecType, string? CodecName,
     int? Width = null, int? Height = null, string? PixelFormat = null,
@@ -70,6 +73,14 @@ public interface IUserPreferencesStore
 {
     UserPreferences Load();
     void Save(UserPreferences preferences);
+}
+
+public interface IMediaTaskStore
+{
+    Task InitializeAsync(CancellationToken cancellationToken = default);
+    Task SaveAsync(MediaTaskSnapshot task, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MediaTaskSnapshot>> GetAllAsync(CancellationToken cancellationToken = default);
+    Task DeleteAsync(Guid taskId, CancellationToken cancellationToken = default);
 }
 
 public interface IMediaProcessor

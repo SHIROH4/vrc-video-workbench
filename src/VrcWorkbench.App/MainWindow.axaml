@@ -58,12 +58,13 @@
         <Grid Grid.Row="1" ColumnDefinitions="*,300" ColumnSpacing="18" IsVisible="{Binding IsTasksSection}">
           <Border Padding="18" CornerRadius="14" BorderBrush="#ECEDE9" BorderThickness="1" Background="White">
             <Grid RowDefinitions="Auto,*">
-              <Grid ColumnDefinitions="*,Auto" Margin="2,0,2,14">
+              <Grid ColumnDefinitions="*,Auto,Auto" Margin="2,0,2,14">
                 <StackPanel Orientation="Horizontal" Spacing="9">
                   <TextBlock Text="任务" FontSize="15" FontWeight="SemiBold" Foreground="#20211F" />
                   <TextBlock Text="{Binding TaskCount}" FontSize="11" Foreground="#858780" VerticalAlignment="Center" />
                 </StackPanel>
                 <TextBlock Grid.Column="1" Text="名称                         状态" FontSize="10" Foreground="#9A9B95" VerticalAlignment="Center" />
+                <Button Grid.Column="2" Content="清除已结束" Command="{Binding ClearCompletedHistoryCommand}" Margin="12,0,0,0" Padding="9,6" CornerRadius="7" Background="#F0F0EE" />
               </Grid>
               <Grid Grid.Row="1">
                 <ListBox ItemsSource="{Binding Tasks}" SelectedItem="{Binding SelectedTask, Mode=TwoWay}" Background="Transparent" BorderThickness="0">
@@ -99,9 +100,13 @@
               <ProgressBar Minimum="0" Maximum="100" Value="{Binding SelectedTask.ProgressPercent}" IsVisible="{Binding SelectedTask.IsProcessing}" Height="5" />
               <TextBlock Text="{Binding SelectedTask.OutputFilePath}" FontSize="9" TextWrapping="Wrap" Foreground="#858780" />
               <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                <Button Content="取消" Command="{Binding CancelSelectedCommand}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
+                <Button Content="取消" Command="{Binding CancelSelectedCommand}" IsEnabled="{Binding SelectedTask.IsProcessing}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
                 <Button Content="重试" Command="{Binding RetrySelectedCommand}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
                 <Button Content="上传到 COS" Command="{Binding UploadSelectedTaskCommand}" IsEnabled="{Binding !IsCosBusy}" Padding="12,7" CornerRadius="7" Background="#292A27" Foreground="White" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="复制结果" Click="CopyResult_Click" IsEnabled="{Binding SelectedTask.HasResultToCopy}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
+                <Button Content="打开本地文件" Click="OpenResult_Click" IsEnabled="{Binding SelectedTask.HasOutputFile}" Padding="12,7" CornerRadius="7" Background="#F0F0EE" />
               </StackPanel>
               <TextBlock Text="{Binding SelectedTask.ShareUrlExpiresAt}" IsVisible="{Binding SelectedTask.HasShareUrlExpiresAt}" FontSize="10" Foreground="#555750" />
               <TextBox Text="{Binding SelectedTask.ShareUrl}" IsReadOnly="True" IsVisible="{Binding SelectedTask.HasShareUrl}" TextWrapping="Wrap" FontSize="9" MinHeight="58" />
@@ -166,9 +171,14 @@
               <TextBlock Text="720p / 1080p / 来源最高" FontSize="10" Foreground="#858780" />
             </StackPanel>
             <StackPanel Spacing="5">
-              <TextBlock Text="最大并发下载数" FontSize="12" Foreground="#555750" />
+              <TextBlock Text="最大并发网络任务数" FontSize="12" Foreground="#555750" />
               <ComboBox ItemsSource="{Binding DownloadConcurrencyOptions}" SelectedItem="{Binding MaxConcurrentDownloads}" HorizontalAlignment="Left" MinWidth="96" />
-              <TextBlock Text="默认 2 个，可设置为 1–4 个" FontSize="10" Foreground="#858780" />
+              <TextBlock Text="默认 2 个，可设置为 1–4 个；下载和 COS 上传共用此上限，转码并发固定为 1 个" FontSize="10" Foreground="#858780" />
+            </StackPanel>
+            <StackPanel Spacing="6">
+              <Button Content="清理未完成临时文件" Command="{Binding CleanTemporaryCacheCommand}" HorizontalAlignment="Left" Padding="12,8" CornerRadius="7" Background="#E9EAE6" />
+              <TextBlock Text="只清理下载和处理目录中的 .part、.tmp、.partial 文件；任务结果和源文件会保留。" FontSize="10" Foreground="#858780" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding StatusMessage}" FontSize="10" Foreground="#666861" TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Spacing="5">
               <TextBlock Text="默认转码" FontSize="12" Foreground="#555750" />
